@@ -97,7 +97,7 @@ func (d *channelDataSource) Read(ctx context.Context, req datasource.ReadRequest
 	}
 
 	var ch *Channel
-	if known(cfg.ID) {
+	if framework.Known(cfg.ID) {
 		ch = d.byID(ctx, cfg.ID.ValueString(), resp)
 	} else {
 		ch = d.byName(ctx, cfg.Name.ValueString(), resp)

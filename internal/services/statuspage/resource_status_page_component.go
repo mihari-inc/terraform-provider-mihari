@@ -253,8 +253,8 @@ func componentSource(plan componentModel) client.Opt[ComponentSource] {
 
 func applyComponent(m *componentModel, c *Component) {
 	m.ID = types.StringValue(c.ID)
-	m.StatusPageID = idValue(m.StatusPageID, c.StatusPageID)
-	m.SectionID = nullableIDValue(m.SectionID, c.SectionID)
+	m.StatusPageID = framework.KeepPriorCase(m.StatusPageID, types.StringValue(c.StatusPageID))
+	m.SectionID = framework.KeepPriorCase(m.SectionID, framework.StringPtr(c.SectionID))
 	m.Name = types.StringValue(c.Name)
 	m.DisplayName = framework.StringPtr(c.DisplayName)
 	m.Description = framework.StringPtr(c.Description)
@@ -273,6 +273,6 @@ func applyComponent(m *componentModel, c *Component) {
 			heartbeatID = &id
 		}
 	}
-	m.MonitorID = nullableIDValue(m.MonitorID, monitorID)
-	m.HeartbeatID = nullableIDValue(m.HeartbeatID, heartbeatID)
+	m.MonitorID = framework.KeepPriorCase(m.MonitorID, framework.StringPtr(monitorID))
+	m.HeartbeatID = framework.KeepPriorCase(m.HeartbeatID, framework.StringPtr(heartbeatID))
 }

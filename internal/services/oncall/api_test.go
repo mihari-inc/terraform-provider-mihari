@@ -14,11 +14,16 @@ import (
 
 const scheduleJSON = `{
   "id":"5f0c1a8e-3a52-4b8f-9a55-0f1d7e1f2a01","name":"Payments P1","color":"violet","timezone":"Europe/Paris",
-  "rotationType":"weekly","byDays":["MO","TH"],"shiftMinutes":null,"rotationLengthDays":7,
-  "anchorDate":"2026-01-05T08:00:00.000Z","handoffTime":"09:00",
-  "participants":[{"userId":"00000000-0000-4000-9000-000000000001","name":"Ana"}],
-  "icsUrl":"https://platform.mihari.io/on-call/ical/token","currentOnCall":{"userId":"00000000-0000-4000-9000-000000000001","name":"Ana"},
-  "nextHandoffAt":"2026-10-05T08:00:00.000Z","createdAt":"2026-10-02T09:00:00.000Z","updatedAt":"2026-10-02T09:00:00.000Z"}`
+  "rotations":[{"id":"6a1d2b9f-4b63-4c9a-8b66-1a2e8f2a3b12","name":"Weekdays",
+    "rotationType":"weekly","byDays":["MO","TH"],"shiftMinutes":null,"rotationLengthDays":7,
+    "anchorDate":"2026-01-05T08:00:00.000Z","handoffTime":"09:00",
+    "participants":[{"type":"user","id":"00000000-0000-4000-9000-000000000001","name":"Ana"},
+      {"type":"team","id":"7c3d4e5f-6a7b-4c8d-8e9f-1a2b3c4d5e6f","name":"Platform"}],
+    "activeWindows":[{"days":["MO","FR"],"from":"09:00","to":"18:00"}]}],
+  "icsUrl":"https://platform.mihari.io/on-call/ical/token",
+  "onCallNow":[],
+  "respondersNow":[{"userId":"00000000-0000-4000-9000-000000000001","name":"Ana","pageable":true}],
+  "nextChangeAt":"2026-10-05T08:00:00.000Z","createdAt":"2026-10-02T09:00:00.000Z","updatedAt":"2026-10-02T09:00:00.000Z"}`
 
 type recorded struct {
 	method, path, query string
@@ -64,20 +69,28 @@ func TestGetScheduleDecodes(t *testing.T) {
 	if rec.method != http.MethodGet || rec.path != "/v1/on-call/schedules/5f0c1a8e-3a52-4b8f-9a55-0f1d7e1f2a01" {
 		t.Fatalf("called %s %s", rec.method, rec.path)
 	}
-	if s.Name != "Payments P1" || s.Color != "violet" || s.Timezone != "Europe/Paris" || s.RotationType != RotationWeekly {
+	if s.Name != "Payments P1" || s.Color != "violet" || s.Timezone != "Europe/Paris" || s.ICSURL == "" {
 		t.Errorf("scalars: %+v", s)
 	}
-	if len(s.ByDays) != 2 || s.ShiftMinutes != nil || s.RotationLengthDays != 7 {
-		t.Errorf("cadence: %+v", s)
+	if len(s.Rotations) != 1 {
+		t.Fatalf("rotations: %+v", s.Rotations)
 	}
-	if s.AnchorDate != "2026-01-05T08:00:00.000Z" || s.HandoffTime != "09:00" || s.ICSURL == "" {
-		t.Errorf("derived: %+v", s)
+	r := s.Rotations[0]
+	if r.ID == "" || r.Name != "Weekdays" || r.RotationType != RotationWeekly || len(r.ByDays) != 2 ||
+		r.ShiftMinutes != nil || r.RotationLengthDays != 7 {
+		t.Errorf("cadence: %+v", r)
 	}
-	if len(s.Participants) != 1 || s.Participants[0].Name != "Ana" {
-		t.Errorf("participants: %+v", s.Participants)
+	if r.AnchorDate != "2026-01-05T08:00:00.000Z" || r.HandoffTime != "09:00" {
+		t.Errorf("derived: %+v", r)
 	}
-	if s.CurrentOnCall == nil || *s.CurrentOnCall.Name != "Ana" || s.NextHandoffAt == nil {
-		t.Errorf("current: %+v %v", s.CurrentOnCall, s.NextHandoffAt)
+	if len(r.Participants) != 2 || r.Participants[1] != (Participant{Type: ParticipantTeam, ID: "7c3d4e5f-6a7b-4c8d-8e9f-1a2b3c4d5e6f", Name: "Platform"}) {
+		t.Errorf("participants: %+v", r.Participants)
+	}
+	if len(r.ActiveWindows) != 1 || r.ActiveWindows[0].From != "09:00" || len(r.ActiveWindows[0].Days) != 2 {
+		t.Errorf("active windows: %+v", r.ActiveWindows)
+	}
+	if len(s.RespondersNow) != 1 || !s.RespondersNow[0].Pageable || s.NextChangeAt == nil {
+		t.Errorf("now: %+v %v", s.RespondersNow, s.NextChangeAt)
 	}
 }
 
@@ -98,12 +111,17 @@ func TestListSchedulesSendsNameFilter(t *testing.T) {
 func TestCreateScheduleBody(t *testing.T) {
 	c, rec := apiServer(t, http.StatusCreated, scheduleJSON)
 	_, err := CreateSchedule(context.Background(), c, ScheduleRequest{
-		Name:         client.Value("Payments P1"),
-		AnchorDate:   client.Value("2026-01-05T08:00:00.000Z"),
-		RotationType: client.Value(RotationWeekly),
-		ByDays:       client.Value([]string{"MO", "TH"}),
-		ShiftMinutes: client.Null[int64](),
-		Participants: client.Value([]ParticipantInput{{UserID: "u1"}}),
+		Name: client.Value("Payments P1"),
+		Rotations: client.Value([]RotationInput{{
+			Name:          "Weekdays",
+			Source:        SourceCadence,
+			RotationType:  RotationWeekly,
+			AnchorDate:    "2026-01-05T08:00:00.000Z",
+			ByDays:        []string{"MO", "TH"},
+			ShiftMinutes:  client.Null[int64](),
+			Participants:  []ParticipantInput{{Type: ParticipantUser, ID: "u1"}},
+			ActiveWindows: []ActiveWindow{},
+		}}),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -111,8 +129,9 @@ func TestCreateScheduleBody(t *testing.T) {
 	if rec.method != http.MethodPost || rec.path != "/v1/on-call/schedules" {
 		t.Fatalf("called %s %s", rec.method, rec.path)
 	}
-	want := `{"name":"Payments P1","anchorDate":"2026-01-05T08:00:00.000Z","rotationType":"weekly",` +
-		`"byDays":["MO","TH"],"shiftMinutes":null,"participants":[{"userId":"u1"}]}`
+	want := `{"name":"Payments P1","rotations":[{"name":"Weekdays","source":"cadence","rotationType":"weekly",` +
+		`"anchorDate":"2026-01-05T08:00:00.000Z","byDays":["MO","TH"],"shiftMinutes":null,` +
+		`"participants":[{"type":"user","id":"u1"}],"activeWindows":[]}]}`
 	if rec.rawBody != want {
 		t.Errorf("body\n got %s\nwant %s", rec.rawBody, want)
 	}
@@ -147,8 +166,27 @@ func TestScheduleErrors(t *testing.T) {
 	}
 
 	c, _ = apiServer(t, http.StatusBadRequest,
-		`{"statusCode":400,"message":["participants: unknown or inactive users 1111"],"error":"Bad Request"}`)
+		`{"statusCode":400,"message":["rotations.0.participants.0 is not a member or a team of this organization"],"error":"Bad Request"}`)
 	if _, err := CreateSchedule(context.Background(), c, ScheduleRequest{}); !client.IsBadRequest(err) {
 		t.Fatalf("want 400, got %v", err)
+	}
+}
+
+func TestGetScheduleDecodesCalendarRotation(t *testing.T) {
+	c, _ := apiServer(t, http.StatusOK, `{"id":"s1","name":"P","color":"aqua","timezone":"UTC","rotations":[{
+  "id":"r1","name":"Primary","rotationType":"daily","byDays":[],"shiftMinutes":1440,"rotationLengthDays":1,
+  "anchorDate":"2026-12-01T00:00:00.000Z","handoffTime":"00:00","participants":[],"activeWindows":[],
+  "source":"calendar","calendar":{"urlHost":"calendar.google.com","matchMode":"name_in_title",
+    "lastAttemptAt":"2026-12-12T09:00:00.000Z","lastSyncedAt":null,"lastError":"The calendar could not be reached.",
+    "lastWarning":null,"shiftCount":0,"unmatchedCount":0}}],
+  "icsUrl":"x","onCallNow":[],"respondersNow":[],"nextChangeAt":null,"createdAt":"c","updatedAt":"u"}`)
+	s, err := GetSchedule(context.Background(), c, "s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := s.Rotations[0]
+	if r.Source != SourceCalendar || r.Calendar == nil || r.Calendar.URLHost != "calendar.google.com" ||
+		r.Calendar.MatchMode != MatchName || r.Calendar.LastSyncedAt != nil || r.Calendar.LastError == nil {
+		t.Errorf("calendar rotation: %+v %+v", r, r.Calendar)
 	}
 }

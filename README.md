@@ -110,26 +110,36 @@ With `dev_overrides`, skip `terraform init` and run `terraform plan` directly.
 
 ## Releasing
 
-One-time prerequisites (GitLab project settings, owner action):
+One-time prerequisites (owner action):
 
-- **Protected tags**: a rule matching `terraform-provider/v*` (or `*/v*`), creation allowed to Maintainers. Protected
-  CI variables only reach pipelines of protected branches or protected tags: without the rule, the tag pipeline has no
-  `MIRROR_GITHUB_TOKEN` and nothing is published.
-- **`MIRROR_GITHUB_TOKEN`** (masked + protected): a fine-grained PAT whose repository list includes
-  `mihari-inc/terraform-provider-mihari`, with **Contents: write** and **Workflows: write** (GitHub refuses a push that
-  changes `.github/workflows/` without the latter).
+- **`MIRROR_GITHUB_TOKEN`** (GitLab CI/CD variable, masked + protected): a fine-grained PAT whose repository list
+  includes `mihari-inc/terraform-provider-mihari`, with **Contents: write** and **Workflows: write** (GitHub refuses a
+  push that changes `.github/workflows/` without the latter). The same token feeds every mirror job: when it expires,
+  every mirror push fails with `Invalid username or token`.
 - The legacy GitLab project `uptime1984827/monorepo` still has a `sync-terraform-provider` job that force-pushes to
   the GitHub repository: archive that project (or delete its `GITHUB_TOKEN` variable) before the first v2 sync.
 
 Release steps:
 
-1. Merge to `main` in the monorepo. The pipeline runs `test:terraform-provider`, `lint:terraform-provider`,
-   `prodcheck:terraform-provider` (GoReleaser snapshot of the exact release archives, installed by a blank consumer
-   through a filesystem mirror) and `mirror:terraform-provider` (pushes a sync commit to GitHub `main`).
-2. Once that pipeline is green, tag **the same commit** in GitLab: `git tag terraform-provider/v2.0.0 <sha> && git push origin terraform-provider/v2.0.0`.
-3. The tag pipeline re-runs `test:terraform-provider` and `lint:terraform-provider` on the tagged commit, then pushes the stripped tag `v2.0.0` to GitHub, whose `release.yml` workflow builds and signs the
-   release with GoReleaser (GPG key `7D3CA77EA78C050B`, org secrets `GPG_PRIVATE_KEY` / `GPG_PASSPHRASE`). The
-   registry ingests it a few minutes later.
+1. Give the version its section at the top of [CHANGELOG.md](CHANGELOG.md) (`## 2.0.1 (2026-11-20)`) and merge to
+   `main`.
+2. In the pipeline of that `main` commit, run the manual job **`release:terraform-provider`** (stage `deploy`,
+   `ci/release.yml` in the monorepo). It reads the version from the first `## X.Y.Z` heading, refuses a version
+   already tagged on GitHub and a pipeline that is not the latest commit of `main`, runs the same checks as
+   `test:terraform-provider`, then pushes the tree and the tag `v2.0.1` to GitHub. GitHub's `release.yml` workflow
+   builds and signs the release with GoReleaser (GPG key `7D3CA77EA78C050B`, org secrets `GPG_PRIVATE_KEY` /
+   `GPG_PASSPHRASE`), and the job waits until the signed release exists and the registry lists the version: green
+   means installable from the registry.
+
+Before step 2, run **`release:terraform-provider:dry-run`** in the same pipeline: the same job, which stops before the
+push. Neither job takes variables when you start it: the project forbids overriding variables at run time (Settings ›
+CI/CD › Variables, "Minimum role to use pipeline variables" set to "No one allowed"), so the version only comes from the
+CHANGELOG.
+
+Pushing a GitLab tag `terraform-provider/vX.Y.Z` on a green `main` commit is another route to the same result (the tag
+pipeline re-runs the tests, then `mirror:terraform-provider` pushes the stripped tag), but it also needs a
+protected-tag rule matching `terraform-provider/v*`: protected variables only reach pipelines of protected branches
+and protected tags.
 
 A version the registry has ingested is immutable: a fix is a new patch version, never a moved tag. Record every
 change in [CHANGELOG.md](CHANGELOG.md).

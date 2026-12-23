@@ -82,9 +82,7 @@ resource "mihari_escalation_policy" "test" {
 			{
 				Config: both,
 				ConfigStateChecks: []statecheck.StateCheck{
-					statecheck.ExpectKnownValue(policyAddr, stepPath(0).AtMapKey("channel_ids"), knownvalue.SetExact([]knownvalue.Check{
-						knownvalue.StringExact(stubChannelA), knownvalue.StringExact(stubChannelB),
-					})),
+					statecheck.ExpectKnownValue(policyAddr, stepPath(0).AtMapKey("channel_ids"), acctest.StringSetExact(stubChannelA, stubChannelB)),
 					statecheck.ExpectKnownValue(policyAddr, stepPath(0).AtMapKey("methods"), knownvalue.SetSizeExact(3)),
 					statecheck.ExpectKnownValue(policyAddr, targetPath(0, 0).AtMapKey("type"), knownvalue.StringExact("schedule")),
 					statecheck.ExpectKnownValue(policyAddr, targetPath(0, 0).AtMapKey("id"), knownvalue.StringExact(stubScheduleID)),
@@ -125,9 +123,7 @@ resource "mihari_escalation_policy" "test" {
 			{
 				Config: onlyA,
 				ConfigStateChecks: []statecheck.StateCheck{
-					statecheck.ExpectKnownValue(policyAddr, stepPath(0).AtMapKey("channel_ids"), knownvalue.SetExact([]knownvalue.Check{
-						knownvalue.StringExact(stubChannelA),
-					})),
+					statecheck.ExpectKnownValue(policyAddr, stepPath(0).AtMapKey("channel_ids"), acctest.StringSetExact(stubChannelA)),
 				},
 			},
 			{

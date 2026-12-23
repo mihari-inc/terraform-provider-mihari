@@ -3,8 +3,10 @@ package oncallfake
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -56,129 +58,182 @@ func newFake(t *testing.T) *acctest.FakeAPI {
 	return acctest.NewFakeAPI(t, Register)
 }
 
-const owner = `{"userId":"` + acctest.FakeOwnerUserID + `"}`
+const (
+	owner       = acctest.FakeOwnerUserID
+	responderID = acctest.FakeResponderID
+	// invite is the member id of the seeded pending invitation.
+	invite = "00000000-0000-4000-a000-000000000003"
+	team   = "7c3d4e5f-6a7b-4c8d-8e9f-1a2b3c4d5e6f"
+)
 
-func body(fields string) string {
-	return `{"name":"Payments","anchorDate":"2026-01-05T09:00:00+01:00","participants":[` + owner + `],` + fields + `}`
+// withTeam registers the organization's one team.
+func withTeam(f *acctest.FakeAPI) {
+	f.RegisterLookup("team", func(id string) (string, bool) { return "Platform", id == team })
 }
 
-func TestCreateNormalizesCadence(t *testing.T) {
-	cases := []struct {
-		name        string
-		fields      string
-		byDays      []any
-		shift       any
-		lengthDays  float64
-		handoffTime string
-	}{
-		{"weekly sorted and deduped", `"rotationType":"weekly","byDays":["TH","MO","TH"],"timezone":"Europe/Paris"`, []any{"MO", "TH"}, nil, 7, "09:00"},
-		{"daily derives 1440", `"rotationType":"daily","shiftMinutes":null`, []any{}, float64(1440), 1, "08:00"},
-		{"daily accepts 1440", `"rotationType":"daily","shiftMinutes":1440,"byDays":[]`, []any{}, float64(1440), 1, "08:00"},
-		{"custom rounds length", `"rotationType":"custom","shiftMinutes":2880,"timezone":"America/New_York"`, []any{}, float64(2880), 2, "03:00"},
-		{"custom below a day", `"rotationType":"custom","shiftMinutes":15`, []any{}, float64(15), 1, "08:00"},
+func user(id string) string { return `{"type":"user","id":"` + id + `"}` }
+
+// rot renders one rotation body: name, cadence fields, participants.
+func rotationBody(name, cadence string, participants ...string) string {
+	return `{"name":"` + name + `","anchorDate":"2026-01-05T09:00:00+01:00",` + cadence +
+		`,"participants":[` + strings.Join(participants, ",") + `]}`
+}
+
+func body(rotations ...string) string {
+	return `{"name":"Payments","timezone":"Europe/Paris","rotations":[` + strings.Join(rotations, ",") + `]}`
+}
+
+func rotations(t *testing.T, res response) []map[string]any {
+	t.Helper()
+	list, ok := res.body["rotations"].([]any)
+	if !ok {
+		t.Fatalf("no rotations in %v", res.body)
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			f := newFake(t)
-			res := call(t, f, http.MethodPost, "/v1/on-call/schedules", body(tc.fields))
-			if res.status != http.StatusCreated {
-				t.Fatalf("status %d: %v", res.status, res.body)
+	out := make([]map[string]any, 0, len(list))
+	for _, r := range list {
+		out = append(out, r.(map[string]any))
+	}
+	return out
+}
+
+func TestCreateNormalizesRotations(t *testing.T) {
+	f := newFake(t)
+	withTeam(f)
+	res := call(t, f, http.MethodPost, "/v1/on-call/schedules", body(
+		rotationBody("Weekdays", `"rotationType":"weekly","byDays":["TH","MO","TH"],"shiftMinutes":null,"activeWindows":[{"days":["FR","MO"],"from":"09:00","to":"18:00"}]`,
+			user(owner), `{"type":"team","id":"`+strings.ToUpper(team)+`"}`),
+		rotationBody("Nights", `"rotationType":"daily"`, user(invite)),
+		rotationBody("Half days", `"rotationType":"custom","shiftMinutes":720`, user(responderID)),
+	))
+	if res.status != http.StatusCreated {
+		t.Fatalf("create: %d %v", res.status, res.body)
+	}
+	got := rotations(t, res)
+	want := []map[string]any{
+		{"name": "Weekdays", "rotationType": "weekly", "byDays": []any{"MO", "TH"}, "shiftMinutes": nil, "rotationLengthDays": 7.0},
+		{"name": "Nights", "rotationType": "daily", "byDays": []any{}, "shiftMinutes": 1440.0, "rotationLengthDays": 1.0},
+		{"name": "Half days", "rotationType": "custom", "byDays": []any{}, "shiftMinutes": 720.0, "rotationLengthDays": 1.0},
+	}
+	for i, w := range want {
+		for k, v := range w {
+			if !reflect.DeepEqual(got[i][k], v) {
+				t.Errorf("rotations[%d].%s = %v, want %v", i, k, got[i][k], v)
 			}
-			b := res.body
-			if got := b["byDays"].([]any); len(got) != len(tc.byDays) || (len(got) > 0 && got[0] != tc.byDays[0]) {
-				t.Errorf("byDays = %v, want %v", got, tc.byDays)
-			}
-			if b["shiftMinutes"] != tc.shift {
-				t.Errorf("shiftMinutes = %v, want %v", b["shiftMinutes"], tc.shift)
-			}
-			if b["rotationLengthDays"] != tc.lengthDays {
-				t.Errorf("rotationLengthDays = %v, want %v", b["rotationLengthDays"], tc.lengthDays)
-			}
-			if b["handoffTime"] != tc.handoffTime {
-				t.Errorf("handoffTime = %v, want %v", b["handoffTime"], tc.handoffTime)
-			}
-			if b["anchorDate"] != "2026-01-05T08:00:00.000Z" {
-				t.Errorf("anchorDate = %v", b["anchorDate"])
-			}
-			if !strings.HasPrefix(b["icsUrl"].(string), PublicBaseURL+"/on-call/ical/") {
-				t.Errorf("icsUrl = %v", b["icsUrl"])
-			}
-			if b["color"] != "aqua" {
-				t.Errorf("color default = %v", b["color"])
-			}
-			p := b["participants"].([]any)[0].(map[string]any)
-			if p["name"] != "Olivia Owner" {
-				t.Errorf("participant name = %v", p["name"])
-			}
-			if cur, ok := b["currentOnCall"].(map[string]any); !ok || cur["userId"] != acctest.FakeOwnerUserID {
-				t.Errorf("currentOnCall = %v", b["currentOnCall"])
-			}
-			if b["nextHandoffAt"] == nil {
-				t.Error("nextHandoffAt is null")
-			}
-		})
+		}
+		if got[i]["anchorDate"] != "2026-01-05T08:00:00.000Z" || got[i]["handoffTime"] != "09:00" {
+			t.Errorf("rotations[%d] anchor %v, handoff %v", i, got[i]["anchorDate"], got[i]["handoffTime"])
+		}
+		if !acctest.IsUUID(got[i]["id"].(string)) {
+			t.Errorf("rotations[%d].id = %v", i, got[i]["id"])
+		}
+	}
+	if !reflect.DeepEqual(got[0]["participants"], []any{
+		map[string]any{"type": "user", "id": owner, "name": "Olivia Owner"},
+		map[string]any{"type": "team", "id": team, "name": "Platform"},
+	}) {
+		t.Errorf("participants = %v", got[0]["participants"])
+	}
+	if !reflect.DeepEqual(got[0]["activeWindows"], []any{
+		map[string]any{"days": []any{"MO", "FR"}, "from": "09:00", "to": "18:00"},
+	}) {
+		t.Errorf("activeWindows = %v", got[0]["activeWindows"])
+	}
+	// A pending invitation is named by its address and pages nobody.
+	if p := got[1]["participants"].([]any)[0].(map[string]any); p["name"] != acctest.FakeInvitedEmail {
+		t.Errorf("invite = %v", p)
 	}
 }
 
 func TestCreateRejects(t *testing.T) {
-	cases := map[string]string{
-		"weekly without byDays":   body(`"rotationType":"weekly"`),
-		"weekly with shift":       body(`"rotationType":"weekly","byDays":["MO"],"shiftMinutes":60`),
-		"daily with byDays":       body(`"rotationType":"daily","byDays":["MO"]`),
-		"daily with 720":          body(`"rotationType":"daily","shiftMinutes":720`),
-		"custom without shift":    body(`"rotationType":"custom"`),
-		"custom shift too small":  body(`"rotationType":"custom","shiftMinutes":10`),
-		"bad timezone":            body(`"rotationType":"daily","timezone":"Mars/Olympus"`),
-		"bad color":               body(`"rotationType":"daily","color":"pink"`),
-		"bad weekday":             body(`"rotationType":"weekly","byDays":["XX"]`),
-		"derived handoffTime":     body(`"rotationType":"daily","handoffTime":"09:00"`),
-		"derived rotation length": body(`"rotationType":"daily","rotationLengthDays":1`),
-		"missing anchor":          `{"name":"x","rotationType":"daily","participants":[` + owner + `]}`,
-		"anchor without offset":   `{"name":"x","rotationType":"daily","anchorDate":"2026-01-05T09:00:00","participants":[` + owner + `]}`,
-		"no participants":         `{"name":"x","rotationType":"daily","anchorDate":"2026-01-05T09:00:00Z","participants":[]}`,
-		"unknown user":            `{"name":"x","rotationType":"daily","anchorDate":"2026-01-05T09:00:00Z","participants":[{"userId":"11111111-1111-4111-8111-111111111111"}]}`,
-		"member id not user id":   `{"name":"x","rotationType":"daily","anchorDate":"2026-01-05T09:00:00Z","participants":[{"userId":"00000000-0000-4000-a000-000000000002"}]}`,
-		"blank name":              `{"name":"  ","rotationType":"daily","anchorDate":"2026-01-05T09:00:00Z","participants":[` + owner + `]}`,
+	f := newFake(t)
+	withTeam(f)
+	daily := `"rotationType":"daily"`
+	cases := []struct {
+		name, body, want string
+	}{
+		{"rotation field at the top level", `{"name":"P","rotationType":"daily","rotations":[` + rotationBody("A", daily, user(owner)) + `]}`, "rotationType moved into rotations[]"},
+		{"no rotation", `{"name":"P"}`, "rotations should not be empty"},
+		{"empty rotations", `{"name":"P","rotations":[]}`, "rotations must contain between 1 and 10 elements"},
+		{"unknown rotation key", body(`{"name":"A","rotationType":"daily","anchorDate":"2026-01-05T09:00:00Z","participants":[],"handoffTime":"09:00"}`), "rotations.0.property handoffTime should not exist"},
+		{"unknown participant key", body(rotationBody("A", daily, `{"type":"user","id":"`+owner+`","name":"x"}`)), "rotations.0.participants.0.property name should not exist"},
+		{"duplicate names", body(rotationBody("Days", daily, user(owner)), rotationBody("days", daily, user(owner))), "rotations.1.name is already used by another rotation of this schedule"},
+		{"weekly without days", body(rotationBody("A", `"rotationType":"weekly"`, user(owner))), "rotations.0.byDays is required"},
+		{"custom without shift", body(rotationBody("A", `"rotationType":"custom"`, user(owner))), "rotations.0.shiftMinutes is required"},
+		{"member id of an account", body(rotationBody("A", daily, user("00000000-0000-4000-a000-000000000001"))), "rotations.0.participants.0 is the member id of a member with an account: name them by their userId " + owner},
+		{"unknown team", body(rotationBody("A", daily, `{"type":"team","id":"11111111-1111-4111-8111-111111111111"}`)), "rotations.0.participants.0 is not a member or a team"},
+		{"far anchor", body(`{"name":"A","rotationType":"daily","anchorDate":"2028-01-05T09:00:00Z","participants":[]}`), "rotations.0.anchorDate must be within a year from now"},
+		{"bad window", body(`{"name":"A","rotationType":"daily","anchorDate":"2026-01-05T09:00:00Z","participants":[],"activeWindows":[{"days":["MO"],"from":"9:00","to":"18:00"}]}`), "rotations.0.activeWindows.0.from must be HH:MM"},
+		{"bad timezone", `{"name":"P","timezone":"Mars/Olympus","rotations":[` + rotationBody("A", daily, user(owner)) + `]}`, "timezone must be a valid IANA time zone"},
+		{"timezone not a zone", `{"name":"P","timezone":"Factory","rotations":[` + rotationBody("A", daily, user(owner)) + `]}`, "timezone must be a valid IANA time zone"},
 	}
-	for name, payload := range cases {
-		t.Run(name, func(t *testing.T) {
-			f := newFake(t)
-			if res := call(t, f, http.MethodPost, "/v1/on-call/schedules", payload); res.status != http.StatusBadRequest {
-				t.Fatalf("status %d, want 400: %v", res.status, res.body)
-			}
-		})
+	for _, tc := range cases {
+		res := call(t, f, http.MethodPost, "/v1/on-call/schedules", tc.body)
+		if res.status != http.StatusBadRequest {
+			t.Errorf("%s: status %d", tc.name, res.status)
+			continue
+		}
+		if !strings.Contains(fmt.Sprint(res.body["message"]), tc.want) {
+			t.Errorf("%s: message %v, want %q", tc.name, res.body["message"], tc.want)
+		}
 	}
 }
 
-func TestPatchMergesAndValidates(t *testing.T) {
+// A write of rotations replaces them all; a rotation without an id keeps the
+// id of the stored one with the same name, case ignored; an id sent wins.
+func TestPatchReplacesRotationsKeepingIDsByName(t *testing.T) {
 	f := newFake(t)
-	created := call(t, f, http.MethodPost, "/v1/on-call/schedules", body(`"rotationType":"daily"`))
+	daily := `"rotationType":"daily"`
+	created := call(t, f, http.MethodPost, "/v1/on-call/schedules", body(rotationBody("Days", daily, user(owner)), rotationBody("Nights", daily, user(owner))))
 	id := created.body["id"].(string)
+	before := rotations(t, created)
 	path := "/v1/on-call/schedules/" + id
 
-	// Switching to weekly without clearing the stored shiftMinutes (1440) is
-	// rejected: the rules apply to stored ∪ patch.
-	if res := call(t, f, http.MethodPatch, path, `{"rotationType":"weekly","byDays":["MO"]}`); res.status != http.StatusBadRequest {
-		t.Fatalf("merged weekly+1440: status %d", res.status)
+	res := call(t, f, http.MethodPatch, path, `{"rotations":[`+rotationBody("NIGHTS", daily, user(responderID))+`,`+rotationBody("Weekends", daily)+`]}`)
+	if res.status != http.StatusOK {
+		t.Fatalf("patch: %d %v", res.status, res.body)
 	}
-	res := call(t, f, http.MethodPatch, path, `{"rotationType":"weekly","byDays":["FR","MO"],"shiftMinutes":null}`)
-	if res.status != http.StatusOK || res.body["shiftMinutes"] != nil || res.body["byDays"].([]any)[0] != "MO" {
-		t.Fatalf("explicit switch: %d %v", res.status, res.body)
+	after := rotations(t, res)
+	if len(after) != 2 || after[0]["id"] != before[1]["id"] || after[0]["name"] != "NIGHTS" {
+		t.Errorf("kept by name: %v", after)
 	}
-	if res := call(t, f, http.MethodPatch, path, `{"name":null}`); res.status != http.StatusBadRequest {
-		t.Fatalf("null name: status %d", res.status)
+	if after[1]["id"] == before[0]["id"] || after[1]["id"] == before[1]["id"] {
+		t.Errorf("a new rotation got a stored id: %v", after[1])
 	}
-	if res := call(t, f, http.MethodPatch, path, `{"name":"  Renamed "}`); res.body["name"] != "Renamed" {
-		t.Fatalf("trim: %v", res.body["name"])
+
+	renamed := `{"id":"` + before[1]["id"].(string) + `","name":"Evenings","rotationType":"daily","anchorDate":"2026-01-05T09:00:00Z","participants":[]}`
+	res = call(t, f, http.MethodPatch, path, `{"rotations":[`+renamed+`]}`)
+	if got := rotations(t, res); got[0]["id"] != before[1]["id"] || got[0]["name"] != "Evenings" {
+		t.Errorf("explicit id: %v", got)
 	}
-	if res := call(t, f, http.MethodGet, "/v1/on-call/schedules?name=Renamed", ""); len(res.list) != 1 {
-		t.Fatalf("name filter: %v", res.list)
+
+	// A patch without rotations leaves them alone.
+	res = call(t, f, http.MethodPatch, path, `{"name":"Renamed"}`)
+	if got := rotations(t, res); len(got) != 1 || got[0]["name"] != "Evenings" || res.body["name"] != "Renamed" {
+		t.Errorf("name-only patch: %v", res.body)
 	}
-	if res := call(t, f, http.MethodGet, "/v1/on-call/schedules?name=Renam", ""); len(res.list) != 0 {
-		t.Fatalf("name filter is exact: %v", res.list)
+}
+
+// A moved anchor is bounded to a year ahead; the stored one sent back with
+// every PATCH (the provider sends the whole state) is accepted.
+func TestPatchBoundsOnlyAMovedAnchor(t *testing.T) {
+	f := newFake(t)
+	created := call(t, f, http.MethodPost, "/v1/on-call/schedules", body(rotationBody("Days", `"rotationType":"daily"`, user(owner))))
+	id := created.body["id"].(string)
+	path := "/v1/on-call/schedules/" + id
+	f.Do(func() {
+		s := getStore(f).schedules[id]
+		s.Rotations[0].Anchor = time.Date(2028, 1, 5, 9, 0, 0, 0, time.UTC)
+		getStore(f).schedules[id] = s
+	})
+	far := func(anchor string) string {
+		return `{"rotations":[{"name":"Days","rotationType":"daily","anchorDate":"` + anchor + `","participants":[]}]}`
 	}
-	if name, ok := f.Lookup("on_call_schedule", id); !ok || name != "Renamed" {
-		t.Fatalf("lookup = %q %v", name, ok)
+
+	if res := call(t, f, http.MethodPatch, path, far("2028-01-05T09:00:00Z")); res.status != http.StatusOK {
+		t.Fatalf("stored anchor sent back: status %d %v", res.status, res.body)
+	}
+	if res := call(t, f, http.MethodPatch, path, far("2028-01-06T09:00:00Z")); res.status != http.StatusBadRequest {
+		t.Fatalf("moved far anchor: status %d", res.status)
 	}
 }
 
@@ -194,7 +249,7 @@ func TestNotFoundBadIDAndConflict(t *testing.T) {
 		}
 	}
 
-	created := call(t, f, http.MethodPost, "/v1/on-call/schedules", body(`"rotationType":"daily"`))
+	created := call(t, f, http.MethodPost, "/v1/on-call/schedules", body(rotationBody("Days", `"rotationType":"daily"`, user(owner))))
 	id := created.body["id"].(string)
 	f.RegisterReferrer(func(kind, ref string) []string {
 		if kind == "on_call_schedule" && ref == id {
@@ -209,53 +264,68 @@ func TestNotFoundBadIDAndConflict(t *testing.T) {
 }
 
 func TestRotationMath(t *testing.T) {
-	two := []participant{{UserID: "a", Name: "A"}, {UserID: "b", Name: "B"}}
+	two := []participant{{Type: "user", ID: "a", Name: "A"}, {Type: "user", ID: "b", Name: "B"}}
 	anchor := mustTime(t, "2026-01-05T08:00:00Z") // a Monday
 	shift := int64(1440)
-	daily := schedule{RotationType: "daily", ShiftMinutes: &shift, Anchor: anchor, Participants: two, Timezone: "UTC"}
+	daily := rotation{RotationType: "daily", ShiftMinutes: &shift, Anchor: anchor, Participants: two}
 
-	cur, next := rotation(daily, mustTime(t, "2026-01-04T00:00:00Z"))
-	if cur.UserID != "a" || *next != "2026-01-05T08:00:00.000Z" {
-		t.Errorf("before anchor: %v %v", cur, *next)
+	if count := handoffs(daily, mustTime(t, "2026-01-04T00:00:00Z")); count != 0 {
+		t.Errorf("before anchor: %d", count)
 	}
-	cur, next = rotation(daily, mustTime(t, "2026-01-06T09:00:00Z"))
-	if cur.UserID != "b" || *next != "2026-01-07T08:00:00.000Z" {
-		t.Errorf("second shift: %v %v", cur, *next)
+	if count := handoffs(daily, mustTime(t, "2026-01-06T09:00:00Z")); count != 2 {
+		t.Errorf("second shift: %d", count)
 	}
+	weekly := rotation{RotationType: "weekly", ByDays: []string{"MO", "TH"}, Anchor: anchor, Participants: two}
+	if count := handoffs(weekly, mustTime(t, "2026-01-08T09:00:00Z")); count != 2 {
+		t.Errorf("weekly: %d", count)
+	}
+}
 
-	weekly := schedule{RotationType: "weekly", ByDays: []string{"MO", "TH"}, Anchor: anchor, Participants: two, Timezone: "UTC"}
-	cur, next = rotation(weekly, mustTime(t, "2026-01-08T09:00:00Z")) // Thursday after the hand-off
-	if cur.UserID != "b" || *next != "2026-01-12T08:00:00.000Z" {
-		t.Errorf("weekly: %v %v", cur, *next)
+// respondersNow lists the user holding each rotation, each once, flagged
+// pageable when the user has an account; a team holds it for nobody here.
+func TestHolders(t *testing.T) {
+	f := newFake(t)
+	anchor := mustTime(t, "2026-01-05T08:00:00Z")
+	shift := int64(1440)
+	owner := participant{Type: "user", ID: acctest.FakeOwnerUserID, Name: "Olivia Owner"}
+	invited := participant{Type: "user", ID: invite, Name: acctest.FakeInvitedEmail}
+	sre := participant{Type: "team", ID: team, Name: "Platform"}
+	s := schedule{Timezone: "Europe/Paris", Rotations: []rotation{
+		{RotationType: "daily", ShiftMinutes: &shift, Anchor: anchor, Participants: []participant{owner}},
+		{RotationType: "daily", ShiftMinutes: &shift, Anchor: anchor, Participants: []participant{owner, invited}},
+		{RotationType: "daily", ShiftMinutes: &shift, Anchor: anchor, Participants: []participant{sre}},
+	}}
+	// Jan 6: the second shift, the invite's on the second rotation.
+	got := holders(f, s, mustTime(t, "2026-01-06T11:00:00Z"))
+	want := []responder{
+		{UserID: acctest.FakeOwnerUserID, Name: "Olivia Owner", Pageable: true},
+		{UserID: invite, Name: acctest.FakeInvitedEmail, Pageable: false},
 	}
-
-	if cur, next := rotation(schedule{RotationType: "daily"}, anchor); cur != nil || next != nil {
-		t.Errorf("no participants: %v %v", cur, next)
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("holders = %v", got)
 	}
 }
 
 // Weekdays are UTC weekdays: Monday 00:30 in Paris is Sunday 23:30 UTC, so a
 // Paris schedule listing SU hands off at the anchor and then every Sunday UTC.
 func TestRotationMathWeekdaysAreUTC(t *testing.T) {
-	two := []participant{{UserID: "a", Name: "A"}, {UserID: "b", Name: "B"}}
 	anchor := mustTime(t, "2026-01-04T23:30:00Z") // Monday 00:30 Europe/Paris
-	weekly := schedule{RotationType: "weekly", ByDays: []string{"SU"}, Anchor: anchor, Participants: two, Timezone: "Europe/Paris"}
+	weekly := rotation{RotationType: "weekly", ByDays: []string{"SU"}, Anchor: anchor}
 
-	cur, next := rotation(weekly, mustTime(t, "2026-01-05T12:00:00Z"))
-	if cur.UserID != "a" || *next != "2026-01-11T23:30:00.000Z" {
-		t.Errorf("first week: %v %v", cur, *next)
+	if count := handoffs(weekly, mustTime(t, "2026-01-05T12:00:00Z")); count != 1 {
+		t.Errorf("first week: %d", count)
 	}
-	cur, _ = rotation(weekly, mustTime(t, "2026-01-12T00:00:00Z"))
-	if cur.UserID != "b" {
-		t.Errorf("second week: %v", cur)
+	if count := handoffs(weekly, mustTime(t, "2026-01-12T00:00:00Z")); count != 2 {
+		t.Errorf("second week: %d", count)
 	}
-
 	// MO in a Paris schedule anchored on Monday 00:30 local is the next UTC
 	// Monday (Tuesday 00:30 in Paris), not the anchor itself.
 	weekly.ByDays = []string{"MO"}
-	cur, next = rotation(weekly, mustTime(t, "2026-01-05T12:00:00Z"))
-	if cur.UserID != "a" || *next != "2026-01-05T23:30:00.000Z" {
-		t.Errorf("MO: %v %v", cur, *next)
+	if count := handoffs(weekly, mustTime(t, "2026-01-05T12:00:00Z")); count != 0 {
+		t.Errorf("MO: %d", count)
+	}
+	if count := handoffs(weekly, mustTime(t, "2026-01-05T23:30:00Z")); count != 1 {
+		t.Errorf("MO, at its first hand-off: %d", count)
 	}
 }
 

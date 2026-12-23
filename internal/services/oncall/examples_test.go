@@ -20,6 +20,14 @@ const (
 	exampleScheduleID = `"5f0c1a8e-3a52-4b8f-9a55-0f1d7e1f2a01"`
 )
 
+func rotation(i int, attr string) tfjsonpath.Path {
+	return tfjsonpath.New("rotations").AtSliceIndex(i).AtMapKey(attr)
+}
+
+func participantNamed(name string) knownvalue.Check {
+	return knownvalue.ObjectPartial(map[string]knownvalue.Check{"name": knownvalue.StringExact(name)})
+}
+
 func readExample(t *testing.T, file string) string {
 	t.Helper()
 	raw, err := os.ReadFile(file)
@@ -53,11 +61,12 @@ func TestExamples(t *testing.T) {
 			{
 				Config: resources,
 				ConfigStateChecks: []statecheck.StateCheck{
-					statecheck.ExpectKnownValue(weekly, tfjsonpath.New("handoff_time"), knownvalue.StringExact("09:00")),
-					statecheck.ExpectKnownValue("mihari_on_call_schedule.support", tfjsonpath.New("shift_minutes"), knownvalue.Int64Exact(1440)),
-					statecheck.ExpectKnownValue("mihari_on_call_schedule.support", tfjsonpath.New("handoff_time"), knownvalue.StringExact("08:00")),
-					statecheck.ExpectKnownValue("mihari_on_call_schedule.infrastructure", tfjsonpath.New("participant_names"), knownvalue.ListExact([]knownvalue.Check{
-						knownvalue.StringExact("Olivia Owner"), knownvalue.StringExact("Rémi Responder"), knownvalue.StringExact("Olivia Owner"),
+					statecheck.ExpectKnownValue(weekly, rotation(0, "handoff_time"), knownvalue.StringExact("09:00")),
+					statecheck.ExpectKnownValue(weekly, rotation(1, "active_windows"), knownvalue.ListSizeExact(1)),
+					statecheck.ExpectKnownValue("mihari_on_call_schedule.support", rotation(0, "shift_minutes"), knownvalue.Int64Exact(1440)),
+					statecheck.ExpectKnownValue("mihari_on_call_schedule.support", rotation(0, "handoff_time"), knownvalue.StringExact("08:00")),
+					statecheck.ExpectKnownValue("mihari_on_call_schedule.infrastructure", rotation(0, "participants"), knownvalue.ListExact([]knownvalue.Check{
+						participantNamed("Olivia Owner"), participantNamed("Rémi Responder"), participantNamed("Olivia Owner"),
 					})),
 				},
 			},
@@ -67,8 +76,7 @@ func TestExamples(t *testing.T) {
 					statecheck.CompareValuePairs(weekly, tfjsonpath.New("id"),
 						"data.mihari_on_call_schedule.primary", tfjsonpath.New("id"), compare.ValuesSame()),
 					statecheck.ExpectKnownOutputValue("primary_on_call_now", knownvalue.ObjectPartial(map[string]knownvalue.Check{
-						"user_id": knownvalue.NotNull(),
-						"until":   knownvalue.NotNull(),
+						"people": knownvalue.ListSizeExact(1),
 					})),
 				},
 			},

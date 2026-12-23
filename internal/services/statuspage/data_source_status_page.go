@@ -158,7 +158,7 @@ func (d *statusPageDataSource) Read(ctx context.Context, req datasource.ReadRequ
 	}
 	state := statusPageDataModel{
 		// UUIDs are case-insensitive: keep the configured spelling of id.
-		ID:                idValue(cfg.ID, page.ID),
+		ID:                framework.KeepPriorCase(cfg.ID, types.StringValue(page.ID)),
 		Slug:              types.StringValue(page.Slug),
 		Name:              types.StringValue(page.Name),
 		Subdomain:         framework.StringPtr(page.Subdomain),

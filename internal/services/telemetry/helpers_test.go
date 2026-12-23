@@ -42,18 +42,6 @@ func wordsRE(message string) *regexp.Regexp {
 	return regexp.MustCompile(strings.Join(strings.Fields(regexp.QuoteMeta(message)), `\s+`))
 }
 
-// captureID stores the ID of addr (from the state after the step) in dst.
-func captureID(addr string, dst *string) resource.TestCheckFunc {
-	return func(s *terraform.State) error {
-		rs, ok := s.RootModule().Resources[addr]
-		if !ok {
-			return fmt.Errorf("%s is not in the state", addr)
-		}
-		*dst = rs.Primary.ID
-		return nil
-	}
-}
-
 // deleteOutOfBand deletes an object behind Terraform's back (web app).
 func deleteOutOfBand(t *testing.T, env *acctest.Env, basePath string, id *string) func() {
 	return func() {
@@ -109,14 +97,11 @@ func importedWithoutToken(states []*terraform.InstanceState) error {
 // *id so far — a rotation is never silent, nor triggered by creation. It
 // always passes against a real API (no request log there).
 func expectRotations(env *acctest.Env, basePath string, id *string, want int) resource.TestCheckFunc {
-	return func(_ *terraform.State) error {
-		if env.Fake == nil {
-			return nil
-		}
+	return acctest.FakeOnly(env, func(f *acctest.FakeAPI) error {
 		target := "POST " + basePath + *id + "/rotate-token"
 		got := 0
-		env.Fake.Do(func() {
-			for _, r := range env.Fake.Requests {
+		f.Do(func() {
+			for _, r := range f.Requests {
 				if r == target {
 					got++
 				}
@@ -126,5 +111,5 @@ func expectRotations(env *acctest.Env, basePath string, id *string, want int) re
 			return fmt.Errorf("expected %d rotate-token call(s) for %s, got %d", want, *id, got)
 		}
 		return nil
-	}
+	})
 }

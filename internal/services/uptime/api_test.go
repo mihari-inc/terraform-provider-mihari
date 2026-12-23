@@ -2,13 +2,13 @@ package uptime
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 
+	"github.com/mihari-inc/terraform-provider-mihari/internal/acctest"
 	"github.com/mihari-inc/terraform-provider-mihari/internal/client"
 )
 
@@ -35,7 +35,7 @@ const monitorDetailJSON = `{
     "requestHeaders": [{"key": "B", "value": "2"}, {"key": "A", "value": "1"}],
     "requestBody": "{}", "keyword": null, "expectedStatusCode": 201, "dnsRecordType": null,
     "dnsExpectedValue": null, "escalationPolicy": {"id": "` + testPolicyID + `", "name": "Primary"},
-    "severityOnDown": null, "verifySsl": true, "sslExpiryThresholdDays": 30, "domainExpiryThresholdDays": null,
+    "verifySsl": true, "sslExpiryThresholdDays": 30, "domainExpiryThresholdDays": null,
     "domainExpiresAt": null, "expiryAlertVia": null, "githubRepo": "acme/api", "dataSourceIds": ["` + testSourceID + `"]
   }
 }`
@@ -81,22 +81,6 @@ func serve(t *testing.T, status int, body string) (*client.Client, *recorded) {
 	return c, rec
 }
 
-func assertJSON(t *testing.T, got []byte, want string) {
-	t.Helper()
-	var g, w any
-	if err := json.Unmarshal(got, &g); err != nil {
-		t.Fatalf("request body is not JSON: %v (%s)", err, got)
-	}
-	if err := json.Unmarshal([]byte(want), &w); err != nil {
-		t.Fatalf("bad expectation: %v", err)
-	}
-	gb, _ := json.Marshal(g)
-	wb, _ := json.Marshal(w)
-	if string(gb) != string(wb) {
-		t.Fatalf("request body\n got: %s\nwant: %s", gb, wb)
-	}
-}
-
 func assertCall(t *testing.T, rec *recorded, method, path string) {
 	t.Helper()
 	if rec.method != method || rec.path != path {
@@ -124,7 +108,7 @@ func TestCreateMonitor_wire(t *testing.T) {
 	assertCall(t, rec, http.MethodPost, "/v1/uptime/monitors")
 	// Unset fields are omitted (server defaults), explicit nulls are sent,
 	// headers keep their order and use `key`.
-	assertJSON(t, rec.body, `{
+	acctest.AssertJSON(t, rec.body, `{
 	  "name": "API", "type": "http", "target": "https://example.com", "method": "POST", "keyword": null,
 	  "requestHeaders": [{"key": "B", "value": "2"}, {"key": "A", "value": "1"}],
 	  "regions": ["EU-WEST-1"], "tags": [], "dataSourceIds": ["`+testSourceID+`"], "paused": true
@@ -174,7 +158,7 @@ func TestUpdateMonitor_sendsExplicitNulls(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertCall(t, rec, http.MethodPatch, "/v1/uptime/monitors/"+testMonitorID)
-	assertJSON(t, rec.body, `{
+	acctest.AssertJSON(t, rec.body, `{
 	  "name": "API", "method": null, "requestBody": null, "sslExpiryThresholdDays": null, "team": null,
 	  "escalationPolicyId": null, "githubRepo": null, "dnsExpectedValue": null,
 	  "intervalSeconds": 300, "followRedirects": false, "paused": false
@@ -260,7 +244,7 @@ func TestCreateHeartbeat_wire(t *testing.T) {
 	}
 	assertCall(t, rec, http.MethodPost, "/v1/uptime/heartbeats")
 	// The grace period is `grace` on input (and `graceSeconds` on output).
-	assertJSON(t, rec.body, `{"name":"nightly","cron":"0 2 * * *","grace":300,"team":null,"tags":["billing"],"escalationPolicyId":null}`)
+	acctest.AssertJSON(t, rec.body, `{"name":"nightly","cron":"0 2 * * *","grace":300,"team":null,"tags":["billing"],"escalationPolicyId":null}`)
 	if h.ID != testHeartbeatID || h.GraceSeconds != 300 || h.IntervalSeconds != 86400 || h.IsPaused() {
 		t.Fatalf("decoded heartbeat = %+v", h)
 	}
@@ -280,7 +264,7 @@ func TestUpdateHeartbeat_wire(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertCall(t, rec, http.MethodPatch, "/v1/uptime/heartbeats/"+testHeartbeatID)
-	assertJSON(t, rec.body, `{"name":"nightly","region":null,"paused":true}`)
+	acctest.AssertJSON(t, rec.body, `{"name":"nightly","region":null,"paused":true}`)
 }
 
 func TestHeartbeatReads(t *testing.T) {

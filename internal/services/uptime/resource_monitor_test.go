@@ -101,7 +101,7 @@ func TestMonitorResource_lifecycle(t *testing.T) {
 					expectMonitor("degraded_threshold_ms", knownvalue.Int64Exact(1000)),
 					expectMonitor("verify_ssl", knownvalue.Bool(true)),
 					expectMonitor("ssl_expiry_threshold_days", knownvalue.Null()),
-					expectMonitor("regions", knownvalue.SetExact([]knownvalue.Check{knownvalue.StringExact("EU-WEST-1")})),
+					expectMonitor("regions", acctest.StringSetExact("EU-WEST-1")),
 					expectMonitor("team", knownvalue.Null()),
 					expectMonitor("tags", knownvalue.SetSizeExact(0)),
 					expectMonitor("escalation_policy_id", knownvalue.Null()),
@@ -111,7 +111,7 @@ func TestMonitorResource_lifecycle(t *testing.T) {
 					expectMonitor("status", knownvalue.NotNull()),
 					expectMonitor("created_at", knownvalue.NotNull()),
 				},
-				Check: captureID(monitorAddr, &id),
+				Check: acctest.CaptureID(monitorAddr, &id),
 			},
 			{
 				ResourceName:      monitorAddr,
@@ -152,9 +152,7 @@ func TestMonitorResource_lifecycle(t *testing.T) {
 					expectMonitor("retries", knownvalue.Int64Exact(1)),
 					expectMonitor("degraded_threshold_ms", knownvalue.Int64Exact(2000)),
 					expectMonitor("team", knownvalue.StringExact("platform")),
-					expectMonitor("tags", knownvalue.SetExact([]knownvalue.Check{
-						knownvalue.StringExact("api"), knownvalue.StringExact("critical"),
-					})),
+					expectMonitor("tags", acctest.StringSetExact("api", "critical")),
 					expectMonitor("github_repo", knownvalue.StringExact("mihari-inc/platform")),
 				},
 			},

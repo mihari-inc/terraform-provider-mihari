@@ -37,8 +37,9 @@ resource "mihari_error_application" "checkout" {
   token_rotation = "1"
 }
 
-# The DSN embeds the application's public key, which authenticates ingestion:
-# treat it as a secret (it never changes and cannot be rotated).
+# The DSN embeds the application's public key, which authenticates the
+# Sentry-compatible ingest routes: keep it out of plain outputs (it never
+# changes and cannot be rotated).
 output "web_sentry_dsn" {
   value     = mihari_error_application.web.dsn
   sensitive = true
@@ -63,10 +64,10 @@ output "web_sentry_dsn" {
 ### Read-Only
 
 - `created_at` (String) Creation time (RFC 3339).
-- `dsn` (String, Sensitive) Sentry-compatible DSN to configure in the Sentry SDK (`https://<public_key>@<host>/v1/ingest/sentry/<project>`). **Sensitive**: its public key authenticates every Mihari ingest route. It does not change when the ingest token is rotated; it is derived from the platform's public URL, so a change of that URL shows up on refresh.
+- `dsn` (String, Sensitive) Sentry-compatible DSN to configure in the Sentry SDK (`https://<public_key>@<host>/v1/ingest/sentry/<project>`). Its public key authenticates the Sentry-compatible ingest routes only. It does not change when the ingest token is rotated; it is derived from the platform's public URL, so a change of that URL shows up on refresh.
 - `id` (String) Error application ID (UUID).
 - `ingest_token` (String, Sensitive) Plaintext ingest token (`mih_ingest_…`) sent by collectors and SDKs as `Authorization: Bearer <token>` (or `X-Mihari-Token`). The API returns it only when the object is created or the token rotated, so it is only known after one of those: it is **null after `terraform import`**, and set to null on refresh when the token was rotated outside Terraform (change `token_rotation` to mint a new one). It is stored in the Terraform state: use an encrypted backend.
-- `public_key` (String, Sensitive) Public key of the object. **Sensitive**: it authenticates ingestion on every Mihari ingest route (OTLP, Vector, Prometheus and Sentry), not only the Sentry-compatible one. It never changes and cannot be rotated. It is the key embedded in `dsn`.
+- `public_key` (String, Sensitive) Public key of the object. Ingestion accepts it from an error application only, and only on the Sentry-compatible routes (`/v1/ingest/sentry/*`): a telemetry source's public key authenticates nothing. It never changes and cannot be rotated. It is the key embedded in `dsn`.
 - `slug` (String) URL-friendly identifier derived from the name at creation. It never changes, even on rename.
 - `token_prefix` (String) First characters of the current ingest token, to recognise it without revealing it. Changes when the token is rotated.
 

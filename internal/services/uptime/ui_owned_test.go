@@ -30,7 +30,7 @@ func TestMonitorResource_uiEditBetweenPlanAndApply(t *testing.T) {
 		Steps: []resource.TestStep{
 			{
 				Config: monitorWith(name, `data_source_ids = `+hclSet(sourceA, sourceB)),
-				Check:  captureID(monitorAddr, &id),
+				Check:  acctest.CaptureID(monitorAddr, &id),
 			},
 			{
 				// Unset: the links are kept, without a diff.
@@ -52,7 +52,7 @@ func TestMonitorResource_uiEditBetweenPlanAndApply(t *testing.T) {
 				ConfigStateChecks: []statecheck.StateCheck{
 					expectMonitor("name", knownvalue.StringExact(name+"-v2")),
 					expectMonitor("paused", knownvalue.Bool(true)),
-					expectMonitor("data_source_ids", setOf(sourceB)),
+					expectMonitor("data_source_ids", acctest.StringSetExact(sourceB)),
 				},
 			},
 			{
@@ -75,7 +75,7 @@ func TestHeartbeatResource_uiEditBetweenPlanAndApply(t *testing.T) {
 		Steps: []resource.TestStep{
 			{
 				Config: heartbeatConfig(name, "0 3 * * *"),
-				Check:  captureID(heartbeatAddr, &id),
+				Check:  acctest.CaptureID(heartbeatAddr, &id),
 			},
 			{
 				Config: heartbeatConfig(name+"-v2", "0 3 * * *"),

@@ -21,12 +21,19 @@ data "mihari_member" "bob" {
 
 # A weekly rotation: Alice from Monday 09:00 (Paris), Bob from Thursday 09:00.
 resource "mihari_on_call_schedule" "primary" {
-  name          = "Payments · primary"
-  timezone      = "Europe/Paris"
-  start         = "2026-01-05T09:00:00+01:00"
-  rotation_type = "weekly"
-  weekdays      = ["MO", "TH"]
-  participants  = [data.mihari_member.alice.user_id, data.mihari_member.bob.user_id]
+  name     = "Payments · primary"
+  timezone = "Europe/Paris"
+
+  rotations = [{
+    name          = "Weekly"
+    start         = "2026-01-05T09:00:00+01:00"
+    rotation_type = "weekly"
+    weekdays      = ["MO", "TH"]
+    participants = [
+      { type = "user", id = data.mihari_member.alice.user_id },
+      { type = "user", id = data.mihari_member.bob.user_id },
+    ]
+  }]
 }
 
 resource "mihari_notification_channel" "ops_slack" {

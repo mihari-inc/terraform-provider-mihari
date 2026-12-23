@@ -106,8 +106,8 @@ func (r *errorApplicationResource) Schema(_ context.Context, _ resource.SchemaRe
 				Computed:  true,
 				Sensitive: true,
 				MarkdownDescription: "Sentry-compatible DSN to configure in the Sentry SDK " +
-					"(`https://<public_key>@<host>/v1/ingest/sentry/<project>`). **Sensitive**: its public key " +
-					"authenticates every Mihari ingest route. It does not change when the ingest token is rotated; " +
+					"(`https://<public_key>@<host>/v1/ingest/sentry/<project>`). Its public key authenticates the " +
+					"Sentry-compatible ingest routes only. It does not change when the ingest token is rotated; " +
 					"it is derived from the platform's public URL, so a change of that URL shows up on refresh.",
 				PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
 			},

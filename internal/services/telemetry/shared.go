@@ -70,9 +70,9 @@ const (
 		"(change `token_rotation` to mint a new one). It is stored in the Terraform state: use an encrypted backend."
 	mdTokenPrefix = "First characters of the current ingest token, to recognise it without revealing it. Changes " +
 		"when the token is rotated."
-	mdPublicKey = "Public key of the object. **Sensitive**: it authenticates ingestion on every Mihari ingest " +
-		"route (OTLP, Vector, Prometheus and Sentry), not only the Sentry-compatible one. It never changes and " +
-		"cannot be rotated."
+	mdPublicKey = "Public key of the object. Ingestion accepts it from an error application only, and only on " +
+		"the Sentry-compatible routes (`/v1/ingest/sentry/*`): a telemetry source's public key authenticates " +
+		"nothing. It never changes and cannot be rotated."
 	mdSlug        = "URL-friendly identifier derived from the name at creation. It never changes, even on rename."
 	mdEnvironment = "Environment label, free text (e.g. `production`, `staging`, `development`). The API defaults " +
 		"it to `production` on creation. When the attribute is unset Terraform does not manage it: removing it " +

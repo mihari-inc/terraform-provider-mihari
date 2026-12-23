@@ -4,14 +4,37 @@
 // It is an independent reading of the contract: it does not import the
 // escalation package, so a wire mistake in the provider (a json tag, a field
 // the provider forgets to send, a key it must not send) fails the tests.
-// Request bodies are parsed strictly: unknown keys — including the `order` of
-// a step and the `label` of a target, which /v1 does not accept — answer 400.
+// Request bodies are parsed more strictly than /v1 parses them, on purpose:
+// /v1 strips the keys it does not know — the `order` of a step, the `label`
+// of a target — and the fake answers 400, so that a key the provider sends by
+// mistake fails here.
+//
+// A step is a page step, a rule step or a runbook step (`kind`). A page step
+// pages its targets, or runs another policy (`runPolicyId`, ADR 0036) and then
+// pages nobody itself. A rule step pages nobody: it carries a `rule` (a
+// condition and an action) and, when the rule hands off, the
+// `handOffPolicyId` of another policy, or when it runs one (ADR 0058), its
+// `runPolicyId`. A runbook step (ADR 0047) only carries
+// the policy's `runbook` (one per policy), which every step answers, null but
+// on a runbook step. Rules are answered in canonical form: the condition
+// holds only the keys of its type, its lists deduped and ordered (days in
+// week order, severity ids ascending, sources in the API's order). The
+// severities a condition names are the organization's: they are
+// resolved through the "severity" lookup, which a test registers (/v1 has no
+// route for them); a deleted one leaves the conditions that named it.
+// References are known in the form the API answers them, in lower case.
+//
+// A write is checked in the order the service checks it: the shape of every
+// step (400), then the plan gate on the methods of the page steps (403), then
+// the references of the steps (400), then the policies the write names: its
+// fallback and the policies its steps run (400).
 package escalationfake
 
 import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -26,16 +49,35 @@ const (
 	PlanPlatform = "platform"
 	PlanFree     = "free"
 
-	maxSteps    = 20
-	maxTargets  = 50
-	maxDelay    = 10080
-	maxName     = 255
-	maxDesc     = 2000
-	freeQuota   = 1
-	everyoneLbl = "Everyone on-call"
+	maxSteps   = 20
+	maxTargets = 50
+	maxDelay   = 10080
+	maxRepeats = 9
+	// defaultRepeatDelay is the wait after the last step a create without
+	// repeatDelayMinutes stores (ADR 0035).
+	defaultRepeatDelay = 10
+	maxName            = 255
+	maxDesc            = 2000
+	maxListed          = 20
+	freeQuota          = 1
+	everyoneLbl        = "Everyone on-call"
+
+	kindPage    = "page"
+	kindRule    = "rule"
+	kindRunbook = "runbook"
+
+	actionHandOff = "hand_off"
+	actionStop    = "stop"
+	// actionRun runs the policy of runPolicyId, then the ladder goes on (ADR 0058).
+	actionRun = "run"
 )
 
-var methodOrder = map[string]int{"call": 0, "sms": 1, "email": 2, "push": 3}
+// The API's canonical orders (the days of a time window are
+// acctest.Weekdays).
+var (
+	methodOrder     = []string{"call", "sms", "email", "push"}
+	sourceKindOrder = []string{"monitor", "heartbeat", "alert_rule"}
+)
 
 // ── stored objects (also the response shapes) ─────────────────────────────
 
@@ -45,28 +87,77 @@ type target struct {
 	Label string  `json:"label"`
 }
 
+// condition is what a rule tests; the fields of another type are unset.
+type condition struct {
+	Type        string
+	Timezone    string
+	Days        []string
+	From        string
+	To          string
+	SeverityIDs []string
+	Sources     []string
+}
+
+// MarshalJSON answers the keys of the condition's type, all of them and no
+// other: a severity condition keeps its `severityIds` once it is empty.
+func (stored condition) MarshalJSON() ([]byte, error) {
+	keys := map[string]any{"type": stored.Type}
+	switch stored.Type {
+	case "time":
+		keys["timezone"], keys["days"], keys["from"], keys["to"] = stored.Timezone, stored.Days, stored.From, stored.To
+	case "severity":
+		keys["severityIds"] = append([]string{}, stored.SeverityIDs...)
+	case "source":
+		keys["sources"] = stored.Sources
+	}
+	return json.Marshal(keys)
+}
+
+type rule struct {
+	Condition condition `json:"condition"`
+	Action    string    `json:"action"`
+}
+
 type step struct {
-	Position     int      `json:"position"`
-	DelayMinutes int      `json:"delayMinutes"`
-	Targets      []target `json:"targets"`
-	Methods      []string `json:"methods"`
-	ChannelIDs   []string `json:"channelIds"`
+	Position             int      `json:"position"`
+	Kind                 string   `json:"kind"`
+	DelayMinutes         int      `json:"delayMinutes"`
+	Targets              []target `json:"targets"`
+	Methods              []string `json:"methods"`
+	UsesIncidentSeverity bool     `json:"usesIncidentSeverity"`
+	ChannelIDs           []string `json:"channelIds"`
+	// RunPolicyID is the policy a page step runs instead of paging (ADR
+	// 0036), or a `run` rule runs on a match (ADR 0058); null on any other
+	// rule step.
+	RunPolicyID *string `json:"runPolicyId"`
+	// Rule is null on a page step; HandOffPolicyID is set on a rule that
+	// hands off, until the policy it names is deleted.
+	Rule            *rule   `json:"rule"`
+	HandOffPolicyID *string `json:"handOffPolicyId"`
+	// Runbook is the Markdown of a runbook step (ADR 0047), null on any other.
+	Runbook *string `json:"runbook"`
 }
 
 type usedBy struct {
 	Monitors   int `json:"monitors"`
 	Heartbeats int `json:"heartbeats"`
 	AlertRules int `json:"alertRules"`
+	// EscalationPolicies counts the policies whose fallback it is or with a
+	// step running it, each once.
+	EscalationPolicies int `json:"escalationPolicies"`
 }
 
 type policy struct {
-	ID          string  `json:"id"`
-	Name        string  `json:"name"`
-	Description *string `json:"description"`
-	Steps       []step  `json:"steps"`
-	UsedBy      usedBy  `json:"usedBy"`
-	CreatedAt   string  `json:"createdAt"`
-	UpdatedAt   string  `json:"updatedAt"`
+	ID                 string  `json:"id"`
+	Name               string  `json:"name"`
+	Description        *string `json:"description"`
+	Steps              []step  `json:"steps"`
+	RepeatCount        int     `json:"repeatCount"`
+	RepeatDelayMinutes int     `json:"repeatDelayMinutes"`
+	FallbackPolicyID   *string `json:"fallbackPolicyId"`
+	UsedBy             usedBy  `json:"usedBy"`
+	CreatedAt          string  `json:"createdAt"`
+	UpdatedAt          string  `json:"updatedAt"`
 }
 
 type store struct {
@@ -81,7 +172,8 @@ func getStore(f *acctest.FakeAPI) *store {
 }
 
 // SetPlan switches the fake organization's plan (default PlanPlatform):
-// the Free plan allows one policy and refuses the `sms`/`call` methods (403).
+// the Free plan allows one policy, a policy that holds only its runbook step
+// not counted (ADR 0047), and refuses the `sms`/`call` methods (403).
 func SetPlan(f *acctest.FakeAPI, plan string) {
 	f.Do(func() { getStore(f).plan = plan })
 }
@@ -125,7 +217,7 @@ func Register(f *acctest.FakeAPI) {
 			if filtered && p.Name != name[0] {
 				continue
 			}
-			out = append(out, *p)
+			out = append(out, view(s, p))
 		}
 		sort.Slice(out, func(i, j int) bool {
 			if out[i].Name != out[j].Name {
@@ -138,11 +230,6 @@ func Register(f *acctest.FakeAPI) {
 
 	f.Handle("POST /v1/escalation-policies", func(w http.ResponseWriter, r *http.Request) {
 		s := getStore(f)
-		if s.plan == PlanFree && len(s.policies) >= freeQuota {
-			acctest.WriteError(w, http.StatusForbidden, fmt.Sprintf(
-				"You've reached your Escalation policies limit (%d) on the Free plan. Upgrade to Platform to add more.", freeQuota))
-			return
-		}
 		in, ok := decodeBody(w, r, true)
 		if !ok {
 			return
@@ -152,10 +239,23 @@ func Register(f *acctest.FakeAPI) {
 			acctest.WriteError(w, status, msgs...)
 			return
 		}
+		if !holdsOnlyItsRunbook(steps) && atFreeCap(s) {
+			writeFreeCap(w)
+			return
+		}
+		if msgs := referenceProblems(s, "", in, steps); len(msgs) > 0 {
+			acctest.WriteError(w, http.StatusBadRequest, msgs...)
+			return
+		}
 		now := f.Now()
-		p := &policy{ID: f.NewID(), Name: *in.name, Description: in.description, Steps: steps, CreatedAt: now, UpdatedAt: now}
+		p := &policy{
+			ID: f.NewID(), Name: *in.name, Description: in.description, Steps: steps,
+			RepeatCount: 0, RepeatDelayMinutes: defaultRepeatDelay,
+			CreatedAt: now, UpdatedAt: now,
+		}
+		in.applyLadderEnd(p)
 		s.policies[p.ID] = p
-		acctest.WriteJSON(w, http.StatusCreated, p)
+		acctest.WriteJSON(w, http.StatusCreated, view(s, p))
 	})
 
 	f.Handle("GET /v1/escalation-policies/{id}", func(w http.ResponseWriter, r *http.Request) {
@@ -165,7 +265,7 @@ func Register(f *acctest.FakeAPI) {
 		if !ok {
 			return
 		}
-		acctest.WriteJSON(w, http.StatusOK, p)
+		acctest.WriteJSON(w, http.StatusOK, view(s, p))
 	})
 
 	f.Handle("PATCH /v1/escalation-policies/{id}", func(w http.ResponseWriter, r *http.Request) {
@@ -186,17 +286,30 @@ func Register(f *acctest.FakeAPI) {
 		if in.descriptionSet {
 			next.Description = in.description
 		}
+		var steps []step
 		if in.stepsSet {
-			steps, status, msgs := buildSteps(f, s, in.steps, p)
+			built, status, msgs := buildSteps(f, s, in.steps, p)
 			if status != 0 {
 				acctest.WriteError(w, status, msgs...)
 				return
 			}
-			next.Steps = steps
+			// A policy that held only its runbook step counts once it gets
+			// another, or none (ADR 0047).
+			if holdsOnlyItsRunbook(p.Steps) && !holdsOnlyItsRunbook(built) && atFreeCap(s) {
+				writeFreeCap(w)
+				return
+			}
+			steps = built
+			next.Steps = built
 		}
+		if msgs := referenceProblems(s, p.ID, in, steps); len(msgs) > 0 {
+			acctest.WriteError(w, http.StatusBadRequest, msgs...)
+			return
+		}
+		in.applyLadderEnd(&next)
 		next.UpdatedAt = f.Now() // bumped on every write, steps-only included
 		s.policies[p.ID] = &next
-		acctest.WriteJSON(w, http.StatusOK, next)
+		acctest.WriteJSON(w, http.StatusOK, view(s, &next))
 	})
 
 	f.Handle("DELETE /v1/escalation-policies/{id}", func(w http.ResponseWriter, r *http.Request) {
@@ -206,6 +319,22 @@ func Register(f *acctest.FakeAPI) {
 			return
 		}
 		delete(s.policies, p.ID)
+		// The fallback, run-a-policy and hand-off foreign keys are ON DELETE
+		// SET NULL: a rule that handed off to the policy stays a hand-off,
+		// without a target.
+		for _, other := range s.policies {
+			if other.FallbackPolicyID != nil && *other.FallbackPolicyID == p.ID {
+				other.FallbackPolicyID = nil
+			}
+			for i := range other.Steps {
+				if run := other.Steps[i].RunPolicyID; run != nil && *run == p.ID {
+					other.Steps[i].RunPolicyID = nil
+				}
+				if id := other.Steps[i].HandOffPolicyID; id != nil && *id == p.ID {
+					other.Steps[i].HandOffPolicyID = nil
+				}
+			}
+		}
 		acctest.WriteJSON(w, http.StatusNoContent, nil)
 	})
 }
@@ -235,16 +364,19 @@ func targetsSchedule(p *policy, scheduleID string) bool {
 }
 
 // scrub mirrors the platform's server-side cascades: a member who left the
-// organization is removed from every step (MemberOffboardingService), and a
-// deleted notification channel disappears from the steps (join rows cascade).
+// organization is removed from every step (MemberOffboardingService), so is a
+// deleted team (OrganizationTeamsService.remove), a deleted notification
+// channel disappears from the steps (join rows cascade), and a deleted
+// severity leaves the rule conditions that named it (sweepRuleSeverity),
+// which can be left with none.
 func scrub(f *acctest.FakeAPI, s *store) {
 	for _, p := range s.policies {
 		for i := range p.Steps {
 			st := &p.Steps[i]
 			targets := make([]target, 0, len(st.Targets))
 			for _, t := range st.Targets {
-				if t.Type == "user" && t.ID != nil {
-					if _, ok := f.Lookup("user", *t.ID); !ok {
+				if (t.Type == "user" || t.Type == "team") && t.ID != nil {
+					if _, ok := f.Lookup(t.Type, *t.ID); !ok {
 						continue
 					}
 				}
@@ -258,6 +390,15 @@ func scrub(f *acctest.FakeAPI, s *store) {
 				}
 			}
 			st.ChannelIDs = channels
+			if st.Rule != nil && st.Rule.Condition.Type == "severity" {
+				kept := make([]string, 0, len(st.Rule.Condition.SeverityIDs))
+				for _, id := range st.Rule.Condition.SeverityIDs {
+					if _, ok := f.Lookup("severity", id); ok {
+						kept = append(kept, id)
+					}
+				}
+				st.Rule.Condition.SeverityIDs = kept
+			}
 		}
 	}
 }
@@ -270,10 +411,25 @@ type targetIn struct {
 }
 
 type stepIn struct {
-	delay      int
-	targets    []targetIn
-	methods    []string
-	channelIDs []string
+	kind  string
+	delay int
+	// targets are those of a page step. Those of a rule or runbook step are
+	// not read: targetsSent says it sent some, anything but null or an empty
+	// list.
+	targets              []targetIn
+	targetsSent          bool
+	methods              []string
+	usesIncidentSeverity bool
+	channelIDs           []string
+	// runPolicyID is the policy a page step runs (ADR 0036), or a `run`
+	// rule runs (ADR 0058); any other rule step that sends one is refused.
+	runPolicyID *string
+	// rule is the submitted object, nil when absent or null; its content is
+	// checked by the service rules.
+	rule            map[string]json.RawMessage
+	handOffPolicyID *string
+	// runbook is the submitted text, nil when absent or null.
+	runbook *string
 }
 
 type policyIn struct {
@@ -282,6 +438,10 @@ type policyIn struct {
 	description    *string
 	stepsSet       bool
 	steps          []stepIn
+	repeatCount    *int
+	repeatDelay    *int
+	fallbackSet    bool
+	fallback       *string
 }
 
 // decodeBody parses a create (create=true) or PATCH body; on failure it has
@@ -313,6 +473,12 @@ func (v *validation) object(raw json.RawMessage, where string, allowed ...string
 		v.addf("%s must be an object", where)
 		return nil, false
 	}
+	v.unknownKeys(obj, where, allowed...)
+	return obj, true
+}
+
+// unknownKeys rejects the keys of obj outside allowed.
+func (v *validation) unknownKeys(obj map[string]json.RawMessage, where string, allowed ...string) {
 	keys := make([]string, 0, len(obj))
 	for k := range obj {
 		keys = append(keys, k)
@@ -323,14 +489,27 @@ func (v *validation) object(raw json.RawMessage, where string, allowed ...string
 			v.addf("property %s should not exist", join(where, k))
 		}
 	}
-	return obj, true
 }
 
 func (v *validation) policy(raw json.RawMessage, create bool) policyIn {
 	var in policyIn
-	obj, ok := v.object(raw, "", "name", "description", "steps")
+	obj, ok := v.object(raw, "", "name", "description", "steps", "repeatCount", "repeatDelayMinutes", "fallbackPolicyId")
 	if !ok {
 		return in
+	}
+
+	in.repeatCount = v.intIn(obj, "repeatCount", 0, maxRepeats)
+	in.repeatDelay = v.intIn(obj, "repeatDelayMinutes", 1, maxDelay)
+	if rawFallback, present := obj["fallbackPolicyId"]; present {
+		in.fallbackSet = true
+		var id string
+		switch {
+		case isNull(rawFallback):
+		case json.Unmarshal(rawFallback, &id) != nil || !acctest.IsUUID(id):
+			v.addf("fallbackPolicyId must be a UUID")
+		default:
+			in.fallback = &id
+		}
 	}
 
 	if rawName, present := obj["name"]; present || create {
@@ -388,9 +567,29 @@ func (v *validation) policy(raw json.RawMessage, create bool) policyIn {
 
 func (v *validation) step(raw json.RawMessage, where string) stepIn {
 	var st stepIn
-	obj, ok := v.object(raw, where, "delayMinutes", "targets", "methods", "channelIds")
+	obj, ok := v.object(raw, where, "kind", "delayMinutes", "targets", "methods", "usesIncidentSeverity",
+		"channelIds", "runPolicyId", "rule", "handOffPolicyId", "runbook")
 	if !ok {
 		return st
+	}
+	if rawRun, present := obj["runPolicyId"]; present && !isNull(rawRun) {
+		var id string
+		if json.Unmarshal(rawRun, &id) != nil || !acctest.IsUUID(id) {
+			v.addf("%s.runPolicyId must be a UUID", where)
+		} else {
+			st.runPolicyID = &id
+		}
+	}
+
+	// Absent or null: a page step, what a client written before rule steps sends.
+	st.kind = kindPage
+	if rawKind, present := obj["kind"]; present && !isNull(rawKind) {
+		var kind string
+		if json.Unmarshal(rawKind, &kind) != nil || (kind != kindPage && kind != kindRule && kind != kindRunbook) {
+			v.addf("%s.kind must be one of: page, rule, runbook", where)
+		} else {
+			st.kind = kind
+		}
 	}
 
 	var delay int
@@ -402,10 +601,19 @@ func (v *validation) step(raw json.RawMessage, where string) stepIn {
 	st.delay = delay
 
 	var items []json.RawMessage
-	switch rawTargets, present := obj["targets"]; {
-	case !present || isNull(rawTargets) || json.Unmarshal(rawTargets, &items) != nil:
+	rawTargets, present := obj["targets"]
+	unset := !present || isNull(rawTargets)
+	switch {
+	case st.kind == kindRule || st.kind == kindRunbook:
+		// The targets of a rule or runbook step are not validated: whatever
+		// is sent, a string or 51 targets, is for the rule of its kind to
+		// refuse.
+		st.targetsSent = !unset && (json.Unmarshal(rawTargets, &items) != nil || len(items) > 0)
+	case st.runPolicyID != nil && unset:
+		// A step that runs a policy has no targets (ADR 0036).
+	case unset || json.Unmarshal(rawTargets, &items) != nil:
 		v.addf("%s.targets must be an array", where)
-	case len(items) == 0:
+	case len(items) == 0 && st.runPolicyID == nil:
 		v.addf("%s.targets should not be empty", where)
 	case len(items) > maxTargets:
 		v.addf("%s.targets must contain no more than %d elements", where, maxTargets)
@@ -416,11 +624,50 @@ func (v *validation) step(raw json.RawMessage, where string) stepIn {
 	}
 
 	st.methods = v.stringList(obj["methods"], where+".methods", func(m string) bool {
-		_, ok := methodOrder[m]
-		return ok
+		return slices.Contains(methodOrder, m)
 	}, "must be one of call, sms, email, push")
 	st.channelIDs = v.stringList(obj["channelIds"], where+".channelIds", acctest.IsUUID, "must be a UUID")
+	if rawFlag, present := obj["usesIncidentSeverity"]; present && !isNull(rawFlag) {
+		if json.Unmarshal(rawFlag, &st.usesIncidentSeverity) != nil {
+			v.addf("%s.usesIncidentSeverity must be a boolean value", where)
+		}
+	}
+
+	if rawRule, present := obj["rule"]; present && !isNull(rawRule) {
+		st.rule = v.ruleObject(rawRule, where+".rule")
+	}
+	if rawID, present := obj["handOffPolicyId"]; present && !isNull(rawID) {
+		var id string
+		// An approximation: /v1 also checks the version and the variant of a
+		// UUID (`@IsUUID('all')`), acctest.IsUUID only its layout. An id such
+		// as 11111111-1111-1111-1111-111111111111 answers "must be a UUID"
+		// there and "unknown escalation policy" here: a 400 either way.
+		if json.Unmarshal(rawID, &id) != nil || !acctest.IsUUID(id) {
+			v.addf("%s.handOffPolicyId must be a UUID", where)
+		} else {
+			st.handOffPolicyID = &id
+		}
+	}
+	st.runbook = v.runbookText(obj["runbook"], where)
 	return st
+}
+
+// ruleObject decodes a submitted rule and rejects the keys /v1 does not know,
+// in the rule and in its condition. This is stricter than the platform, which
+// passes the rule through and drops what it does not know: a key the provider
+// sends by mistake fails here. The keys of another condition type are known,
+// and dropped (canonical form). What the keys hold is the service's to check
+// (buildRule).
+func (v *validation) ruleObject(raw json.RawMessage, where string) map[string]json.RawMessage {
+	obj, ok := v.object(raw, where, "condition", "action")
+	if !ok {
+		return nil
+	}
+	var conditionKeys map[string]json.RawMessage
+	if rawCondition, present := obj["condition"]; present && !isNull(rawCondition) && json.Unmarshal(rawCondition, &conditionKeys) == nil {
+		v.unknownKeys(conditionKeys, where+".condition", "type", "timezone", "days", "from", "to", "severityIds", "sources")
+	}
+	return obj
 }
 
 func (v *validation) target(raw json.RawMessage, where string) targetIn {
@@ -430,8 +677,8 @@ func (v *validation) target(raw json.RawMessage, where string) targetIn {
 		return t
 	}
 	if rawType, present := obj["type"]; !present || json.Unmarshal(rawType, &t.typ) != nil ||
-		(t.typ != "user" && t.typ != "schedule" && t.typ != "everyone") {
-		v.addf("%s.type must be one of the following values: user, schedule, everyone", where)
+		(t.typ != "user" && t.typ != "schedule" && t.typ != "team" && t.typ != "everyone") {
+		v.addf("%s.type must be one of the following values: user, schedule, team, everyone", where)
 		return t
 	}
 
@@ -480,76 +727,59 @@ func (v *validation) stringList(raw json.RawMessage, where string, valid func(st
 
 // ── service rules ──────────────────────────────────────────────────────────
 
-// buildSteps applies the service rules (paid methods, references, labels,
-// canonical ordering). existing is the stored policy on update (paid methods
-// it already uses are grandfathered). A non-zero status is an error answer.
+// buildSteps applies the service rules in the order the service applies
+// them: the shape of every step, then one runbook step at most (400), the
+// plan gate on paid methods (403), then the references, labels and canonical
+// ordering (400 for an unknown reference). existing is the stored policy on
+// update: the paid methods it already uses are grandfathered, and it cannot
+// hand off to itself. A non-zero status is an error answer.
 func buildSteps(f *acctest.FakeAPI, s *store, in []stepIn, existing *policy) ([]step, int, []string) {
-	if s.plan != PlanPlatform {
-		grandfathered := map[string]bool{}
-		if existing != nil {
-			for _, st := range existing.Steps {
-				for _, m := range st.Methods {
-					grandfathered[m] = true
-				}
-			}
-		}
-		for _, st := range in {
-			for _, m := range st.methods {
-				if (m == "sms" || m == "call") && !grandfathered[m] {
-					return nil, http.StatusForbidden, []string{"SMS & phone call alerts is a Platform feature. Upgrade to Platform to enable it."}
-				}
-			}
+	var messages []string
+	rules := make([]*rule, len(in))
+	for i, st := range in {
+		path := fmt.Sprintf("steps[%d]", i)
+		switch st.kind {
+		case kindRule:
+			built, problems := ruleStepShape(st, path)
+			rules[i] = built
+			messages = append(messages, problems...)
+		case kindRunbook:
+			messages = append(messages, runbookStepShape(st, path)...)
+		default:
+			messages = append(messages, pageStepShape(st, path)...)
 		}
 	}
+	messages = append(messages, extraRunbookSteps(in)...)
+	if len(messages) > 0 {
+		return nil, http.StatusBadRequest, messages
+	}
 
-	var msgs []string
+	if s.plan != PlanPlatform && !paidMethodsGrandfathered(in, existing) {
+		return nil, http.StatusForbidden, []string{"SMS & phone call alerts is a Platform feature. Upgrade to Platform to enable it."}
+	}
+
+	// The targets and channels of every step first, then what the rules name.
+	var ruleMessages []string
 	out := make([]step, 0, len(in))
 	for i, st := range in {
-		built := step{Position: i, DelayMinutes: st.delay, Targets: []target{}, Methods: sortedMethods(st.methods)}
-		for j, t := range st.targets {
-			label, msg := resolveTarget(f, t)
-			if msg != "" {
-				msgs = append(msgs, fmt.Sprintf("steps[%d].targets[%d].id: %s", i, j, msg))
-				continue
-			}
-			built.Targets = append(built.Targets, target{Type: t.typ, ID: t.id, Label: label})
+		switch st.kind {
+		case kindRule:
+			built, problems := buildRuleStep(f, s, st, rules[i], i, existing)
+			ruleMessages = append(ruleMessages, problems...)
+			out = append(out, built)
+			continue
+		case kindRunbook:
+			out = append(out, buildRunbookStep(st, i))
+			continue
 		}
-		for k, id := range st.channelIDs {
-			if _, ok := f.Lookup("notification_channel", id); !ok {
-				msgs = append(msgs, fmt.Sprintf("steps[%d].channelIds[%d]: unknown notification channel %s", i, k, id))
-			}
-		}
-		built.ChannelIDs = append([]string{}, st.channelIDs...)
-		sort.Strings(built.ChannelIDs)
+		built, problems := buildPageStep(f, st, i)
+		messages = append(messages, problems...)
 		out = append(out, built)
 	}
-	if len(msgs) > 0 {
-		return nil, http.StatusBadRequest, msgs
+	if messages = append(messages, ruleMessages...); len(messages) > 0 {
+		return nil, http.StatusBadRequest, messages
 	}
 	return out, 0, nil
-}
-
-func resolveTarget(f *acctest.FakeAPI, t targetIn) (label, problem string) {
-	switch t.typ {
-	case "user":
-		if name, ok := f.Lookup("user", *t.id); ok {
-			return name, ""
-		}
-		return "", "unknown user " + *t.id
-	case "schedule":
-		if name, ok := f.Lookup("on_call_schedule", *t.id); ok {
-			return name, ""
-		}
-		return "", "unknown on-call schedule " + *t.id
-	default:
-		return everyoneLbl, ""
-	}
-}
-
-func sortedMethods(methods []string) []string {
-	out := append([]string{}, methods...)
-	sort.Slice(out, func(i, j int) bool { return methodOrder[out[i]] < methodOrder[out[j]] })
-	return out
 }
 
 // ── helpers ────────────────────────────────────────────────────────────────
@@ -572,4 +802,38 @@ func join(where, key string) string {
 		return key
 	}
 	return where + "." + key
+}
+
+// holdsOnlyItsRunbook reports whether a ladder holds nothing but its runbook
+// step: such a policy does not count toward the plan (ADR 0047).
+func holdsOnlyItsRunbook(steps []step) bool {
+	if len(steps) == 0 {
+		return false
+	}
+	for _, st := range steps {
+		if st.Kind != kindRunbook {
+			return false
+		}
+	}
+	return true
+}
+
+// atFreeCap reports whether a Free organization has the one policy its plan
+// counts already.
+func atFreeCap(s *store) bool {
+	if s.plan != PlanFree {
+		return false
+	}
+	counted := 0
+	for _, p := range s.policies {
+		if !holdsOnlyItsRunbook(p.Steps) {
+			counted++
+		}
+	}
+	return counted >= freeQuota
+}
+
+func writeFreeCap(w http.ResponseWriter) {
+	acctest.WriteError(w, http.StatusForbidden, fmt.Sprintf(
+		"You've reached your Escalation policies limit (%d) on the Free plan. Upgrade to Platform to add more.", freeQuota))
 }

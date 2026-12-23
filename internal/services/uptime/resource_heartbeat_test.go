@@ -97,7 +97,7 @@ func TestHeartbeatResource_lifecycle(t *testing.T) {
 					expectHeartbeat("created_at", knownvalue.NotNull()),
 					statecheck.ExpectSensitiveValue(heartbeatAddr, tfjsonpath.New("ping_url")),
 				},
-				Check: captureID(heartbeatAddr, &id),
+				Check: acctest.CaptureID(heartbeatAddr, &id),
 			},
 			{ResourceName: heartbeatAddr, ImportState: true, ImportStateVerify: true},
 			{ResourceName: heartbeatAddr, ImportState: true, ImportStateKind: resource.ImportBlockWithID},
@@ -127,7 +127,7 @@ func TestHeartbeatResource_lifecycle(t *testing.T) {
 					expectHeartbeat("grace_seconds", knownvalue.Int64Exact(600)),
 					expectHeartbeat("team", knownvalue.StringExact("billing")),
 					expectHeartbeat("region", knownvalue.StringExact("global")),
-					expectHeartbeat("tags", setOf("billing", "nightly")),
+					expectHeartbeat("tags", acctest.StringSetExact("billing", "nightly")),
 					expectHeartbeat("paused", knownvalue.Bool(true)),
 				},
 				Check: expectScheduleSets(env, &id, 2),
@@ -266,7 +266,7 @@ func TestHeartbeatResource_outOfBandChanges(t *testing.T) {
 	env.Test(resource.TestCase{
 		CheckDestroy: checkDestroyed(env),
 		Steps: []resource.TestStep{
-			{Config: cfg, Check: captureID(heartbeatAddr, &id)},
+			{Config: cfg, Check: acctest.CaptureID(heartbeatAddr, &id)},
 			{
 				PreConfig: mustDo(t, "editing the heartbeat out of band", func(ctx context.Context) error {
 					_, err := uptime.UpdateHeartbeat(ctx, env.Client, id, uptime.HeartbeatRequest{

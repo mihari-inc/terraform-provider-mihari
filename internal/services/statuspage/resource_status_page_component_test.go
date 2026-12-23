@@ -170,7 +170,7 @@ func TestStatusPageComponentResource_statusOwnership(t *testing.T) {
 		Steps: []resource.TestStep{
 			{
 				Config: componentConfig(name, slug, `  name = "API"`),
-				Check:  resource.ComposeTestCheckFunc(captureID(pageRes, &pageID), captureID(componentRes, &componentID)),
+				Check:  resource.ComposeTestCheckFunc(acctest.CaptureID(pageRes, &pageID), acctest.CaptureID(componentRes, &componentID)),
 			},
 			{
 				PreConfig: setStatusInUI("major_outage"),
@@ -228,7 +228,7 @@ func TestStatusPageComponentResource_outOfBandDeletes(t *testing.T) {
 			{
 				Config: config,
 				Check: resource.ComposeTestCheckFunc(
-					captureID(pageRes, &pageID), captureID(sectionA, &sectionID), captureID(componentRes, &componentID),
+					acctest.CaptureID(pageRes, &pageID), acctest.CaptureID(sectionA, &sectionID), acctest.CaptureID(componentRes, &componentID),
 				),
 			},
 			{
@@ -307,7 +307,7 @@ func TestStatusPageComponentResource_sources(t *testing.T) {
 		Steps: []resource.TestStep{
 			{
 				Config: componentConfig(name, slug, "  name = \"API\"\n  monitor_id = \""+fakeMonitorID+"\""),
-				Check:  resource.ComposeTestCheckFunc(captureID(pageRes, &pageID), captureID(componentRes, &componentID)),
+				Check:  resource.ComposeTestCheckFunc(acctest.CaptureID(pageRes, &pageID), acctest.CaptureID(componentRes, &componentID)),
 				ConfigStateChecks: []statecheck.StateCheck{
 					sameID.AddStateValue(componentRes, attr("id")),
 					statecheck.ExpectKnownValue(componentRes, attr("monitor_id"), knownvalue.StringExact(fakeMonitorID)),

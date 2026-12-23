@@ -4,20 +4,26 @@ page_title: "mihari_escalation_policy Resource - Mihari"
 subcategory: ""
 description: |-
   Manages an escalation policy: the ladder of steps Mihari pages when a monitor, heartbeat or telemetry alert rule attached to it (escalation_policy_id) fails.
-  The ladder runs once, step by step, until someone acknowledges the incident; each step's delay_minutes counts from the previous step. Routing is explicit: a step pages only the methods and channel_ids it lists.
-  Plan and billing. The Free plan allows one escalation policy. The call and sms methods require the Platform plan, and every distinct responder a call/sms step can reach is billed per month (adding them — especially with an everyone target — changes the invoice).
-  Operational notes. Applying a change while an incident is open changes the live paging (queued steps are re-read by position). Destroying a policy detaches every monitor, heartbeat and alert rule using it (they stop paging) and erases the paging history of past incidents. No attribute forces a replacement.
+  The ladder runs step by step until someone acknowledges the incident; each step's delay_minutes counts from the previous step. Routing is explicit: a step pages only the methods and channel_ids it lists.
+  When the last step went unacknowledged, the steps run again from the first, repeat_count more times, each pass repeat_delay_minutes after the last step. Then the policy falls back to fallback_policy_id, if any, which runs its own steps, repeats and fallback. Then paging stops and the incident stays open. By default the steps run once and there is no fallback.
+  A step either pages (kind = "page", the default), tests a rule (kind = "rule") or holds the policy's runbook (kind = "runbook"). When the ladder reaches a rule step and its condition holds — a weekly time window, the incident's severity, what opened the incident — the incident is handed to another policy, another policy runs before the ladder goes on (a runbook for each kind of incident), or paging stops. A runbook step holds the policy's runbook, the Markdown steps to follow: it pages nobody, and the ladder goes on past it. A page step can run another policy instead of paging anyone itself (run_policy_id): one runbook serves several ladders as a policy of its own that a step of each runs.
+  Plan and billing. The Free plan allows one escalation policy; one that holds only its runbook step does not count. The call and sms methods require the Platform plan, and every distinct responder a call/sms step can reach is billed per month (adding them — especially with an everyone target — changes the invoice).
+  Operational notes. Applying a change while an incident is open changes the live paging (queued steps are re-read by position). Destroying a policy detaches every monitor, heartbeat and alert rule using it (they stop paging) and erases the paging history of past incidents. An open incident that another policy handed off to it stops paging: the escalation that handed it off becomes stopped, and the incident stays open. No attribute forces a replacement.
 ---
 
 # mihari_escalation_policy (Resource)
 
 Manages an escalation policy: the ladder of steps Mihari pages when a monitor, heartbeat or telemetry alert rule attached to it (`escalation_policy_id`) fails.
 
-The ladder runs **once**, step by step, until someone acknowledges the incident; each step's `delay_minutes` counts from the previous step. Routing is explicit: a step pages only the `methods` and `channel_ids` it lists.
+The ladder runs step by step until someone acknowledges the incident; each step's `delay_minutes` counts from the previous step. Routing is explicit: a step pages only the `methods` and `channel_ids` it lists.
 
-**Plan and billing.** The Free plan allows one escalation policy. The `call` and `sms` methods require the Platform plan, and every distinct responder a `call`/`sms` step can reach is billed per month (adding them — especially with an `everyone` target — changes the invoice).
+When the last step went unacknowledged, the steps run again from the first, `repeat_count` more times, each pass `repeat_delay_minutes` after the last step. Then the policy falls back to `fallback_policy_id`, if any, which runs its own steps, repeats and fallback. Then paging stops and the incident stays open. By default the steps run once and there is no fallback.
 
-**Operational notes.** Applying a change while an incident is open changes the live paging (queued steps are re-read by position). Destroying a policy detaches every monitor, heartbeat and alert rule using it (they stop paging) and erases the paging history of past incidents. No attribute forces a replacement.
+A step either pages (`kind = "page"`, the default), tests a rule (`kind = "rule"`) or holds the policy's runbook (`kind = "runbook"`). When the ladder reaches a rule step and its condition holds — a weekly time window, the incident's severity, what opened the incident — the incident is handed to another policy, another policy runs before the ladder goes on (a runbook for each kind of incident), or paging stops. A runbook step holds the policy's runbook, the Markdown steps to follow: it pages nobody, and the ladder goes on past it. A page step can run another policy instead of paging anyone itself (`run_policy_id`): one runbook serves several ladders as a policy of its own that a step of each runs.
+
+**Plan and billing.** The Free plan allows one escalation policy; one that holds only its runbook step does not count. The `call` and `sms` methods require the Platform plan, and every distinct responder a `call`/`sms` step can reach is billed per month (adding them — especially with an `everyone` target — changes the invoice).
+
+**Operational notes.** Applying a change while an incident is open changes the live paging (queued steps are re-read by position). Destroying a policy detaches every monitor, heartbeat and alert rule using it (they stop paging) and erases the paging history of past incidents. An open incident that another policy handed off to it stops paging: the escalation that handed it off becomes `stopped`, and the incident stays open. No attribute forces a replacement.
 
 ## Example Usage
 
@@ -36,11 +42,23 @@ data "mihari_notification_channel" "ops_slack" {
   name = "ops-slack"
 }
 
+# The policy Payments falls back to once nobody acknowledged its ladder.
+resource "mihari_escalation_policy" "managers" {
+  name = "Engineering managers"
+
+  steps = [
+    {
+      methods = ["push", "email"]
+      targets = [{ type = "user", id = data.mihari_member.ana.user_id }]
+    },
+  ]
+}
+
 resource "mihari_escalation_policy" "payments" {
   name        = "Payments"
   description = "Primary on-call first, then Ana, then everyone."
 
-  # Steps run once, in this order. Each delay counts from the previous step.
+  # Steps run in this order. Each delay counts from the previous step.
   steps = [
     {
       # Right away: whoever is on call, by push and email, plus the Slack channel.
@@ -66,12 +84,152 @@ resource "mihari_escalation_policy" "payments" {
       targets       = [{ type = "everyone" }]
     },
   ]
+
+  # Still nobody: 20 minutes after the last step the steps run again from the
+  # first, twice at most, then the managers' policy takes the incident over.
+  # Unset, the steps run once and there is no fallback.
+  repeat_count         = 2
+  repeat_delay_minutes = 20
+  fallback_policy_id   = mihari_escalation_policy.managers.id
 }
 
 # Attach the policy with escalation_policy_id on mihari_monitor and
 # mihari_heartbeat resources:
 #
 #   escalation_policy_id = mihari_escalation_policy.payments.id
+
+# Rule steps (kind = "rule") page nobody: when the ladder reaches one and its
+# condition holds, the incident is handed to another policy, or paging stops.
+resource "mihari_escalation_policy" "payments_night" {
+  name = "Payments (night)"
+
+  steps = [
+    {
+      methods = ["call"]
+      targets = [
+        { type = "schedule", id = data.mihari_on_call_schedule.primary.id },
+      ]
+    },
+  ]
+}
+
+variable "low_severity_id" {
+  description = "ID of the organization's \"Low\" severity (Copy severity ID in On-call › Severities)."
+  type        = string
+}
+
+resource "mihari_escalation_policy" "payments_day" {
+  name = "Payments (day)"
+
+  steps = [
+    {
+      # On week nights (Paris time), the night policy takes the incident over
+      # and this ladder ends here.
+      kind = "rule"
+      rule = {
+        condition = {
+          type     = "time"
+          timezone = "Europe/Paris"
+          days     = ["MO", "TU", "WE", "TH", "FR"]
+          from     = "20:00"
+          to       = "08:00"
+        }
+        action = "hand_off"
+      }
+      hand_off_policy_id = mihari_escalation_policy.payments_night.id
+    },
+    {
+      # Otherwise: whoever is on call, by push and email.
+      methods = ["push", "email"]
+      targets = [
+        { type = "schedule", id = data.mihari_on_call_schedule.primary.id },
+      ]
+    },
+    {
+      # 15 minutes later, a "Low" incident stops here: nobody else is paged.
+      delay_minutes = 15
+      kind          = "rule"
+      rule = {
+        condition = {
+          type         = "severity"
+          severity_ids = [var.low_severity_id]
+        }
+        action = "stop"
+      }
+    },
+    {
+      # 5 minutes after that, any other incident reaches everyone.
+      delay_minutes = 5
+      methods       = ["email"]
+      targets       = [{ type = "everyone" }]
+    },
+  ]
+}
+
+# A runbook step (kind = "runbook") holds the policy's runbook, the Markdown
+# steps to follow (a "- [ ]" line is a task). It pages nobody: the ladder goes
+# on past it. A policy has one runbook step at most.
+resource "mihari_escalation_policy" "payments_runbook" {
+  name = "Runbook: Payments"
+
+  steps = [
+    {
+      kind    = "runbook"
+      runbook = <<-EOT
+        - [ ] Check the [payments dashboard](https://grafana.example.com/d/payments)
+        - [ ] Roll back the last deploy if it is less than an hour old
+        - [ ] Post an update on the status page
+      EOT
+    },
+  ]
+}
+
+# A rule can run another policy, then let the ladder go on (action = "run"):
+# here, an incident a monitor opened receives the payments runbook first, and
+# every incident is then paged as usual. One rule per case gives each kind of
+# incident its own runbook.
+resource "mihari_escalation_policy" "payments_with_runbook" {
+  name = "Payments (with runbook)"
+
+  steps = [
+    {
+      kind = "rule"
+      rule = {
+        condition = {
+          type    = "source"
+          sources = ["monitor"]
+        }
+        action = "run"
+      }
+      run_policy_id = mihari_escalation_policy.payments_runbook.id
+    },
+    {
+      methods = ["push", "email"]
+      targets = [
+        { type = "schedule", id = data.mihari_on_call_schedule.primary.id },
+      ]
+    },
+  ]
+}
+
+# A page step can run another policy instead of paging anyone itself: that
+# policy's steps, repeats and fallback run, then this ladder goes on with its
+# next step. One ladder, or one runbook, is then shared by several policies
+# instead of being copied into each.
+resource "mihari_escalation_policy" "checkout" {
+  name = "Checkout"
+
+  steps = [
+    { run_policy_id = mihari_escalation_policy.payments_runbook.id },
+    { run_policy_id = mihari_escalation_policy.payments.id },
+    {
+      # 10 minutes after the payments ladder is done: email everyone.
+      delay_minutes = 10
+      methods       = ["email"]
+      targets       = [{ type = "everyone" }]
+    },
+  ]
+}
 ```
 
 <!-- schema generated by tfplugindocs -->
@@ -84,6 +242,9 @@ resource "mihari_escalation_policy" "payments" {
 ### Optional
 
 - `description` (String) Free-text description, 1 to 2000 characters. Leave unset for none.
+- `fallback_policy_id` (String) ID of another escalation policy (`mihari_escalation_policy`) that takes the incident over once every pass went unacknowledged: it runs its own steps, repeats and fallback. Leave unset for none: removing it clears the fallback, and one set in the web UI shows as drift. A policy cannot fall back to itself, nor to a policy that leads back to it through fallbacks or steps that run a policy. An incident never runs one policy twice: a fallback that already ran for it ends the escalation instead. Once that policy is deleted, the fallback is cleared, which shows as drift.
+- `repeat_count` (Number) How many more times the steps run, from the first, while nobody acknowledges the incident: 0 to 9. Each repeat pages every step again, starting `repeat_delay_minutes` after the last step. The server defaults to `0`: the steps run once. Only managed when set: removing it from the configuration keeps the current value, which the web UI may change; set `0` to stop repeating. While it is unset, a plan that changes other arguments shows it as `(known after apply)`: the apply keeps the value the web UI holds at that time.
+- `repeat_delay_minutes` (Number) Minutes to wait after the last step before each repeat, and before falling back to `fallback_policy_id`: 1 to 10080 (7 days). The first step's own `delay_minutes` then counts again. Falling back does not wait when the last step reached nobody; a repeat always waits. The server defaults to `10`. Only managed when set: removing it from the configuration keeps the current value, which the web UI may change. While it is unset, a plan that changes other arguments shows it as `(known after apply)`: the apply keeps the value the web UI holds at that time.
 - `steps` (Attributes List) Ordered escalation steps, at most 20. The position in the list is the step order: inserting a step in the middle shows as an in-place change of every later step. Every update sends (and replaces) all the steps. Leave unset for a policy that pages nobody. (see [below for nested schema](#nestedatt--steps))
 
 ### Read-Only
@@ -94,30 +255,59 @@ resource "mihari_escalation_policy" "payments" {
 <a id="nestedatt--steps"></a>
 ### Nested Schema for `steps`
 
-Required:
-
-- `targets` (Attributes List) Who the step pages, 1 to 50 targets. Recipients reached by several targets are paged once. (see [below for nested schema](#nestedatt--steps--targets))
-
 Optional:
 
 - `channel_ids` (Set of String) IDs of the notification channels (`mihari_notification_channel`) the step also posts to. Defaults to `[]`: no channel (routing is explicit, there is no "all channels" fallback). A deleted channel silently disappears from the step and shows as drift. Disabled channels stay listed but are skipped.
-- `delay_minutes` (Number) Minutes to wait after the previous step (after the incident opens, for the first step) before paging this step: delays add up along the ladder. 0 to 10080 (7 days). Defaults to `0`.
+- `delay_minutes` (Number) Minutes to wait after the previous step (for the first step: after the escalation starts, when the incident opens or when it is handed off to this policy) before paging this step, before testing its rule, or before reaching its runbook: delays add up along the ladder. 0 to 10080 (7 days). Defaults to `0`.
+- `hand_off_policy_id` (String) ID of the escalation policy (`mihari_escalation_policy`) the rule hands the incident to: another policy, never this one. Required when `rule.action` is `hand_off`, must be unset otherwise. An incident never runs one policy twice: a hand-off to a policy that already ran for the incident, or that has no step but its runbook step, is not made, and the ladder goes on. So does it once that policy is deleted: the rule is left without a target, which shows as drift. Two policies may hand off to each other, but not both by reference: Terraform refuses the cycle. Reference one policy from the other, and give the way back as a literal ID, in a second apply when that policy is new.
+- `kind` (String) `page`: the step pages its `targets`, or runs the policy of `run_policy_id`. `rule`: the step pages nobody; when the ladder reaches it, it tests its `rule` and, if the condition holds, hands the incident to another policy, runs another policy then goes on, or stops the escalation. A rule step needs a `rule` and takes no `targets`, `methods`, `channel_ids` nor `uses_incident_severity`; it names a policy in `hand_off_policy_id` or `run_policy_id` as its `rule.action` asks. `runbook`: the step holds the policy's `runbook`; it pages nobody, and the ladder goes on past it. A runbook step needs a `runbook` and takes nothing else but its `delay_minutes`; a policy has one at most. Defaults to `page`.
 - `methods` (Set of String) How the step's targets are paged: any of `call`, `sms`, `email`, `push`. Defaults to `[]`: the step pages no person (only its channels). `call` and `sms` require the Platform plan and are billed per responder they can reach.
+- `rule` (Attributes) The rule of a rule step (`kind = "rule"`); must be unset on any other step. It is tested each time the ladder reaches the step, on each repeat too: if `condition` holds, `action` runs (a `run` rule runs its policy on each pass); otherwise the ladder goes on with the next step. (see [below for nested schema](#nestedatt--steps--rule))
+- `run_policy_id` (String) ID of another escalation policy (`mihari_escalation_policy`) this page step runs instead of paging: that policy's steps, repeats and fallback run, then this ladder goes on with its next step. A step that runs a policy has no `targets`, `methods` nor `channel_ids`, and `uses_incident_severity` stays `false`. On a rule step, the policy a `run` rule runs when its condition holds: required when `rule.action` is `run`, must be unset otherwise; must be unset on a runbook step. A policy cannot run itself, nor a policy that leads back to it. Once the policy it runs is deleted, the step only waits its delay, and a matched rule runs nothing (the incident's timeline says so) and the ladder goes on; either shows as drift.
+- `runbook` (String) The runbook of a runbook step (`kind = "runbook"`), required there, must be unset on any other step: the Markdown steps to follow, or a link to them, at most 5000 characters and not blank. A line starting with `- [ ]` is a task. Every link and image must be an absolute `http(s)` URL without credentials, or a `mailto:` address. The API does not store the blank lines above the text nor the whitespace after it, so a heredoc's final newline is no diff; a runbook edited in the web UI shows as drift.
+- `targets` (Attributes List) Who the step pages: 1 to 50 targets on a page step, none on a rule step, on a runbook step or on a step that runs a policy. Recipients reached by several targets are paged once. Defaults to `[]`: no target, which is what a rule step, a runbook step and a step that runs a policy have. (see [below for nested schema](#nestedatt--steps--targets))
+- `uses_incident_severity` (Boolean) When `true`, the step pages its targets with the methods of the incident's severity (set from the monitor, heartbeat or alert rule that opened it, editable on the incident), read when the step fires, and `methods` must be empty. Defaults to `false`: the step pages with its own `methods`. A step that uses the incident's severity is billed for every paid method of the organization's severities.
+
+<a id="nestedatt--steps--rule"></a>
+### Nested Schema for `steps.rule`
+
+Required:
+
+- `action` (String) What happens when the condition holds. `hand_off`: the incident leaves this ladder and the policy named by the step's `hand_off_policy_id` pages from its first step. `stop`: nobody else is paged for this incident. `run`: the policy named by the step's `run_policy_id` runs (its steps, repeats and fallback; a `Runbook: …` policy hands the incident its runbook), then this ladder goes on with its next step: one ladder gives each kind of incident its own runbook.
+- `condition` (Attributes) What the rule tests when the ladder reaches the step. Set the attributes of its `type` and leave the others unset. (see [below for nested schema](#nestedatt--steps--rule--condition))
+
+<a id="nestedatt--steps--rule--condition"></a>
+### Nested Schema for `steps.rule.condition`
+
+Required:
+
+- `type` (String) `time` (a weekly window: `timezone`, `days`, `from`, `to`), `severity` (the incident's severity: `severity_ids`) or `source` (what opened the incident: `sources`).
+
+Optional:
+
+- `days` (Set of String) For `time`: the days the window starts on, any of `MO`, `TU`, `WE`, `TH`, `FR`, `SA`, `SU`.
+- `from` (String) For `time`: when the window starts on each of `days`, `HH:MM` (24-hour).
+- `severity_ids` (Set of String) For `severity`: 1 to 20 IDs of severities of the organization (**Copy severity ID** in On-call › Severities). The condition holds when the incident's severity (the organization's default one when the incident has none) is one of them. A deleted severity leaves the list server-side, which shows as drift; a condition left with none holds for no incident.
+- `sources` (Set of String) For `source`: any of `monitor`, `heartbeat`, `alert_rule`. The condition holds when one of them opened the incident.
+- `timezone` (String) For `time`: the IANA time zone the window is read in, such as `Europe/Paris` or `UTC`.
+- `to` (String) For `time`: when the window ends, `HH:MM` (24-hour). A `to` that is not after `from` ends the next day (`20:00` to `08:00` is a night); equal times cover 24 hours.
+
+
 
 <a id="nestedatt--steps--targets"></a>
 ### Nested Schema for `steps.targets`
 
 Required:
 
-- `type` (String) `user` (one member), `schedule` (whoever is on call in an on-call schedule) or `everyone` (every active owner, admin and responder).
+- `type` (String) `user` (one member), `schedule` (whoever is on call in an on-call schedule), `team` (the team's active owners, admins and responders) or `everyone` (every active owner, admin and responder).
 
 Optional:
 
-- `id` (String) Required for `user` and `schedule`, must be unset for `everyone`. For `user`: the member's **`user_id`** (from the `mihari_member` data source — not the membership `id`). For `schedule`: the `mihari_on_call_schedule` ID. A member who leaves the organization is removed from every step server-side, which shows as drift.
+- `id` (String) Required for `user`, `schedule` and `team`, must be unset for `everyone`. For `user`: the member's **`user_id`** (from the `mihari_member` data source — not the membership `id`). For `schedule`: the `mihari_on_call_schedule` ID. For `team`: the team ID (**Copy team ID** in Settings › Organization › Teams). A member who leaves the organization, or a team that is deleted, is removed from every step server-side, which shows as drift.
 
 Read-Only:
 
-- `label` (String) Display name resolved by the API when the policy is written: the member's name (or email), the schedule name, or `Everyone on-call`. Shown as known after apply whenever the policy changes.
+- `label` (String) Display name resolved by the API when the policy is written: the member's name (or email), the schedule name, the team name, or `Everyone on-call`. Shown as known after apply whenever the policy changes.
 
 ## Import
 

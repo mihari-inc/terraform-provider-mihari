@@ -36,7 +36,8 @@ func (d *memberDataSource) Metadata(_ context.Context, req datasource.MetadataRe
 func (d *memberDataSource) Schema(_ context.Context, _ datasource.SchemaRequest, resp *datasource.SchemaResponse) {
 	resp.Schema = schema.Schema{
 		MarkdownDescription: "Looks up a member of the organization by email. Use `user_id` — not `id` — as an " +
-			"escalation policy `user` target or an on-call schedule participant.",
+			"escalation policy `user` target or an on-call schedule participant. A pending invitation has no " +
+			"`user_id` yet: an on-call schedule names it by its `id`, and it pages nobody.",
 		Attributes: map[string]schema.Attribute{
 			"email": schema.StringAttribute{
 				Required:            true,
@@ -49,7 +50,7 @@ func (d *memberDataSource) Schema(_ context.Context, _ datasource.SchemaRequest,
 			"user_id": schema.StringAttribute{
 				Computed: true,
 				MarkdownDescription: "ID of the member's user account — the ID escalation targets and on-call " +
-					"participants reference. Null while an invitation is pending.",
+					"participants reference. Null while an invitation is pending (an on-call schedule then takes `id`).",
 			},
 			"name": schema.StringAttribute{
 				Computed:            true,

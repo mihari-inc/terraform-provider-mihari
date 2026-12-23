@@ -1,13 +1,19 @@
-// Package oncallfake mirrors the `/v1/on-call/schedules` API (contract §5)
-// inside acctest.FakeAPI.
+// Package oncallfake mirrors the `/v1/on-call/schedules` API (contract §5,
+// ADR 0041) inside acctest.FakeAPI: a schedule and its rotations.
 //
 // It is an independent reading of the contract: it does not import the oncall
 // package, so a wire mistake in the provider (a json tag, a field it forgets
 // to send, a key /v1 does not accept) fails the tests. Request bodies are
-// parsed strictly: unknown keys — including the derived `handoffTime` and
-// `rotationLengthDays` — answer 400, and the cadence rules are checked on the
-// MERGED result of a PATCH (stored ∪ patch), so a provider that omits
-// shiftMinutes/byDays while switching rotation type is caught.
+// parsed strictly: unknown keys answer 400, at every level — a rotation
+// field at the top level with the platform's "moved into rotations[]", the
+// derived `handoffTime` and `rotationLengthDays` too. A write of
+// `rotations` replaces them all; a rotation without an id keeps the id of
+// the stored rotation with the same name. A calendar rotation (calendar.go)
+// keeps its feed's address, never returned.
+//
+// Who is on call is not the fake's to compute: the provider only copies it.
+// `respondersNow` lists the holder of each rotation, its active windows,
+// team members and vacations left out, and `nextChangeAt` is null.
 package oncallfake
 
 import (
@@ -31,56 +37,91 @@ const (
 
 	kindSchedule    = "on_call_schedule"
 	maxName         = 120
+	maxRotations    = 10
+	maxRotationName = 80
 	maxParticipants = 50
+	maxWindows      = 14
 	minShift        = 15
 	maxShift        = 525600
 	dailyShift      = 1440
 	wireTime        = "2006-01-02T15:04:05.000Z07:00"
+	day             = 24 * time.Hour
+	// anchorMaxAhead is how far ahead a first hand-off may be: a leap year.
+	anchorMaxAhead = 366 * day
 )
 
 var (
 	colors   = []string{"aqua", "violet", "green", "amber", "coral"}
-	weekdays = []string{"MO", "TU", "WE", "TH", "FR", "SA", "SU"}
 	rotTypes = []string{"daily", "weekly", "custom"}
 
-	allowedKeys = map[string]bool{
-		"name": true, "color": true, "timezone": true, "anchorDate": true, "rotationType": true,
-		"byDays": true, "shiftMinutes": true, "participants": true,
+	scheduleKeys = keys("name", "color", "timezone", "rotations")
+	movedKeys    = keys("rotationType", "byDays", "shiftMinutes", "anchorDate", "participants")
+	derivedKeys  = map[string]string{
+		"handoffTime":        "handoffTime is derived from anchorDate and timezone and cannot be set",
+		"rotationLengthDays": "rotationLengthDays is derived from rotationType and shiftMinutes and cannot be set",
 	}
+	rotationKeys    = keys("id", "name", "rotationType", "byDays", "shiftMinutes", "anchorDate", "participants", "activeWindows", "source", "calendar")
+	participantKeys = keys("type", "id")
+	windowKeys      = keys("days", "from", "to")
+
 	goWeekday = map[time.Weekday]string{
 		time.Monday: "MO", time.Tuesday: "TU", time.Wednesday: "WE", time.Thursday: "TH",
 		time.Friday: "FR", time.Saturday: "SA", time.Sunday: "SU",
 	}
 )
 
+func keys(names ...string) map[string]bool {
+	out := map[string]bool{}
+	for _, n := range names {
+		out[n] = true
+	}
+	return out
+}
+
 // ── stored objects and response shape ─────────────────────────────────────
 
 type participant struct {
-	UserID string `json:"userId"`
-	Name   string `json:"name"`
+	Type string `json:"type"`
+	ID   string `json:"id"`
+	Name string `json:"name"`
 }
 
-type schedule struct {
+type window struct {
+	Days []string `json:"days"`
+	From string   `json:"from"`
+	To   string   `json:"to"`
+}
+
+type rotation struct {
 	ID                 string
 	Name               string
-	Color              string
-	Timezone           string
 	RotationType       string
 	ByDays             []string
 	ShiftMinutes       *int64
 	RotationLengthDays int64
 	Anchor             time.Time
 	Participants       []participant
-	ICSToken           string
-	CreatedAt          string
-	UpdatedAt          string
+	Windows            []window
+	Source             string
+	// Feed is a calendar rotation's; write is what a write sent of it.
+	Feed  *feed
+	write *feedWrite
 }
 
-type view struct {
+type schedule struct {
+	ID        string
+	Name      string
+	Color     string
+	Timezone  string
+	Rotations []rotation
+	ICSToken  string
+	CreatedAt string
+	UpdatedAt string
+}
+
+type rotationView struct {
 	ID                 string        `json:"id"`
 	Name               string        `json:"name"`
-	Color              string        `json:"color"`
-	Timezone           string        `json:"timezone"`
 	RotationType       string        `json:"rotationType"`
 	ByDays             []string      `json:"byDays"`
 	ShiftMinutes       *int64        `json:"shiftMinutes"`
@@ -88,11 +129,28 @@ type view struct {
 	AnchorDate         string        `json:"anchorDate"`
 	HandoffTime        string        `json:"handoffTime"`
 	Participants       []participant `json:"participants"`
-	ICSURL             string        `json:"icsUrl"`
-	CurrentOnCall      *participant  `json:"currentOnCall"`
-	NextHandoffAt      *string       `json:"nextHandoffAt"`
-	CreatedAt          string        `json:"createdAt"`
-	UpdatedAt          string        `json:"updatedAt"`
+	ActiveWindows      []window      `json:"activeWindows"`
+	Source             string        `json:"source"`
+	Calendar           *feedView     `json:"calendar"`
+}
+
+type responder struct {
+	UserID   string `json:"userId"`
+	Name     string `json:"name"`
+	Pageable bool   `json:"pageable"`
+}
+
+type view struct {
+	ID            string         `json:"id"`
+	Name          string         `json:"name"`
+	Color         string         `json:"color"`
+	Timezone      string         `json:"timezone"`
+	Rotations     []rotationView `json:"rotations"`
+	ICSURL        string         `json:"icsUrl"`
+	RespondersNow []responder    `json:"respondersNow"`
+	NextChangeAt  *string        `json:"nextChangeAt"`
+	CreatedAt     string         `json:"createdAt"`
+	UpdatedAt     string         `json:"updatedAt"`
 }
 
 type store struct {
@@ -120,7 +178,7 @@ func Register(f *acctest.FakeAPI) {
 			if filtered && s.Name != name[0] {
 				continue
 			}
-			out = append(out, render(s, now))
+			out = append(out, render(f, s, now))
 		}
 		sort.Slice(out, func(i, j int) bool {
 			if out[i].Name != out[j].Name {
@@ -137,7 +195,7 @@ func Register(f *acctest.FakeAPI) {
 			return
 		}
 		var errs []string
-		for _, key := range []string{"name", "anchorDate", "rotationType", "participants"} {
+		for _, key := range []string{"name", "rotations"} {
 			if !in.has(key) {
 				errs = append(errs, key+" should not be empty")
 			}
@@ -146,8 +204,7 @@ func Register(f *acctest.FakeAPI) {
 			acctest.WriteError(w, http.StatusBadRequest, errs...)
 			return
 		}
-		base := schedule{Color: "aqua", Timezone: "UTC", ByDays: []string{}}
-		s, errs := merge(f, base, in)
+		s, errs := merge(f, schedule{Color: "aqua", Timezone: "UTC"}, in)
 		if len(errs) > 0 {
 			acctest.WriteError(w, http.StatusBadRequest, errs...)
 			return
@@ -157,7 +214,7 @@ func Register(f *acctest.FakeAPI) {
 		s.CreatedAt = f.Now()
 		s.UpdatedAt = s.CreatedAt
 		getStore(f).schedules[s.ID] = s
-		acctest.WriteJSON(w, http.StatusCreated, render(s, clock(f)))
+		acctest.WriteJSON(w, http.StatusCreated, render(f, s, clock(f)))
 	})
 
 	f.Handle("GET /v1/on-call/schedules/{id}", func(w http.ResponseWriter, r *http.Request) {
@@ -165,7 +222,7 @@ func Register(f *acctest.FakeAPI) {
 		if !ok {
 			return
 		}
-		acctest.WriteJSON(w, http.StatusOK, render(s, clock(f)))
+		acctest.WriteJSON(w, http.StatusOK, render(f, s, clock(f)))
 	})
 
 	f.Handle("PATCH /v1/on-call/schedules/{id}", func(w http.ResponseWriter, r *http.Request) {
@@ -184,7 +241,7 @@ func Register(f *acctest.FakeAPI) {
 		}
 		s.UpdatedAt = f.Now()
 		getStore(f).schedules[s.ID] = s
-		acctest.WriteJSON(w, http.StatusOK, render(s, clock(f)))
+		acctest.WriteJSON(w, http.StatusOK, render(f, s, clock(f)))
 	})
 
 	f.Handle("DELETE /v1/on-call/schedules/{id}", func(w http.ResponseWriter, r *http.Request) {
@@ -239,7 +296,12 @@ func readInput(w http.ResponseWriter, r *http.Request) (input, bool) {
 	}
 	var errs []string
 	for key := range in {
-		if !allowedKeys[key] {
+		switch {
+		case movedKeys[key]:
+			errs = append(errs, key+" moved into rotations[]: each rotation of the schedule has its own")
+		case derivedKeys[key] != "":
+			errs = append(errs, derivedKeys[key])
+		case !scheduleKeys[key]:
 			errs = append(errs, "property "+key+" should not exist")
 		}
 	}
@@ -251,34 +313,44 @@ func readInput(w http.ResponseWriter, r *http.Request) (input, bool) {
 	return in, true
 }
 
+// unknownKeys names the keys of obj that allowed does not list.
+func unknownKeys(obj input, allowed map[string]bool, at string) []string {
+	var errs []string
+	for key := range obj {
+		if !allowed[key] {
+			errs = append(errs, at+"property "+key+" should not exist")
+		}
+	}
+	sort.Strings(errs)
+	return errs
+}
+
 // decode reads key into out; a JSON null on a NOT NULL field is a 400.
-func decode(in input, key string, out any, nullable bool, errs *[]string) (present bool) {
+func decode(in input, key string, out any, nullable bool, errs *[]string, at string) (present bool) {
 	if !in.has(key) {
 		return false
 	}
 	if in.isNull(key) {
 		if !nullable {
-			*errs = append(*errs, key+" should not be null")
+			*errs = append(*errs, at+key+" should not be null")
 		}
 		return false
 	}
 	if err := json.Unmarshal(in[key], out); err != nil {
-		*errs = append(*errs, fmt.Sprintf("%s has an invalid type: %v", key, err))
+		*errs = append(*errs, fmt.Sprintf("%s%s has an invalid type: %v", at, key, err))
 		return false
 	}
 	return true
 }
 
-// merge applies a create/patch body over base and returns the normalized
-// result — or the validation messages (400).
+// merge applies a create/patch body over base and returns the result — or
+// the validation messages (400).
 func merge(f *acctest.FakeAPI, base schedule, in input) (schedule, []string) {
 	s := base
-	s.ByDays = append([]string{}, base.ByDays...)
-	s.Participants = append([]participant{}, base.Participants...)
 	var errs []string
 
 	var name string
-	if decode(in, "name", &name, false, &errs) {
+	if decode(in, "name", &name, false, &errs, "") {
 		name = strings.TrimSpace(name)
 		if n := utf8.RuneCountInString(name); n < 1 || n > maxName {
 			errs = append(errs, fmt.Sprintf("name must be between 1 and %d characters", maxName))
@@ -286,206 +358,417 @@ func merge(f *acctest.FakeAPI, base schedule, in input) (schedule, []string) {
 		s.Name = name
 	}
 	var color string
-	if decode(in, "color", &color, false, &errs) {
+	if decode(in, "color", &color, false, &errs, "") {
 		if !contains(colors, color) {
 			errs = append(errs, "color must be one of the following values: "+strings.Join(colors, ", "))
 		}
 		s.Color = color
 	}
 	var tz string
-	if decode(in, "timezone", &tz, false, &errs) {
-		if _, err := time.LoadLocation(tz); err != nil || tz == "" || tz == "Local" {
+	if decode(in, "timezone", &tz, false, &errs, "") {
+		if !acctest.IsTimezone(tz) {
 			errs = append(errs, "timezone must be a valid IANA time zone")
 		}
 		s.Timezone = tz
 	}
-	var anchor string
-	if decode(in, "anchorDate", &anchor, false, &errs) {
-		at, err := time.Parse(time.RFC3339Nano, anchor)
-		if err != nil {
-			errs = append(errs, "anchorDate must be a valid ISO 8601 date string with an offset")
-		}
-		s.Anchor = at.UTC().Truncate(time.Millisecond)
-	}
-	var rotation string
-	if decode(in, "rotationType", &rotation, false, &errs) {
-		if !contains(rotTypes, rotation) {
-			errs = append(errs, "rotationType must be one of the following values: "+strings.Join(rotTypes, ", "))
-		}
-		s.RotationType = rotation
-	}
-	var days []string
-	if decode(in, "byDays", &days, false, &errs) {
-		for _, d := range days {
-			if !contains(weekdays, d) {
-				errs = append(errs, "each value in byDays must be one of the following values: "+strings.Join(weekdays, ", "))
-				break
-			}
-		}
-		s.ByDays = days
-	}
-	if in.has("shiftMinutes") {
-		var minutes int64
-		switch {
-		case in.isNull("shiftMinutes"):
-			s.ShiftMinutes = nil
-		case decode(in, "shiftMinutes", &minutes, true, &errs):
-			if minutes < minShift || minutes > maxShift {
-				errs = append(errs, fmt.Sprintf("shiftMinutes must be between %d and %d", minShift, maxShift))
-			}
-			s.ShiftMinutes = &minutes
-		}
-	}
-	var refs []struct {
-		UserID *string `json:"userId"`
-	}
-	if decode(in, "participants", &refs, false, &errs) {
-		participants, perrs := resolveParticipants(f, refs)
-		errs = append(errs, perrs...)
-		s.Participants = participants
+	var raw []input
+	if decode(in, "rotations", &raw, false, &errs, "") {
+		rotations, rerrs := rotationsFromWrite(f, raw, base.Rotations)
+		errs = append(errs, rerrs...)
+		s.Rotations = rotations
 	}
 	if len(errs) > 0 {
 		return base, errs
 	}
-	return normalize(s)
+	return s, nil
 }
 
-func resolveParticipants(f *acctest.FakeAPI, refs []struct {
-	UserID *string `json:"userId"`
-}) ([]participant, []string) {
-	if len(refs) < 1 || len(refs) > maxParticipants {
-		return nil, []string{fmt.Sprintf("participants must contain between 1 and %d elements", maxParticipants)}
+// rotationsFromWrite reads every rotation of a write, by the platform's rules.
+func rotationsFromWrite(f *acctest.FakeAPI, raw []input, stored []rotation) ([]rotation, []string) {
+	if len(raw) < 1 || len(raw) > maxRotations {
+		return nil, []string{fmt.Sprintf("rotations must contain between 1 and %d elements", maxRotations)}
 	}
-	var errs, unknown []string
-	out := make([]participant, 0, len(refs))
-	for i, ref := range refs {
-		if ref.UserID == nil || !acctest.IsUUID(*ref.UserID) {
-			errs = append(errs, fmt.Sprintf("participants.%d.userId must be a UUID", i))
-			continue
+	ids := keptIDs(raw, stored)
+	names := map[string]bool{}
+	var errs []string
+	out := make([]rotation, 0, len(raw))
+	for i, in := range raw {
+		at := fmt.Sprintf("rotations.%d.", i)
+		r, rerrs := readRotation(f, in, at)
+		errs = append(errs, rerrs...)
+		key := strings.ToLower(r.Name)
+		if names[key] {
+			errs = append(errs, at+"name is already used by another rotation of this schedule")
 		}
-		name, ok := f.ActiveUser(*ref.UserID)
-		if !ok {
-			unknown = append(unknown, *ref.UserID)
-			continue
+		names[key] = true
+		r.ID = f.NewID()
+		kept, isKept := findByID(stored, ids[i])
+		if isKept {
+			r.ID = kept.ID
+			// Only a moved anchor is bounded: the stored one sent back is accepted.
+			if r.Anchor.Equal(kept.Anchor) {
+				errs = dropAnchorError(errs, at)
+			}
 		}
-		out = append(out, participant{UserID: *ref.UserID, Name: name})
-	}
-	if len(unknown) > 0 {
-		errs = append(errs, "participants: unknown or inactive users "+strings.Join(unknown, ", "))
+		if r.Source == sourceCalendar {
+			var feedErrors []string
+			r, feedErrors = calendarFromWrite(f, r, kept, isKept, at)
+			errs = append(errs, feedErrors...)
+		}
+		out = append(out, r)
 	}
 	return out, errs
 }
 
-// normalize applies the cadence rules to the merged schedule.
-func normalize(s schedule) (schedule, []string) {
-	var errs []string
-	switch s.RotationType {
-	case "weekly":
-		if len(s.ByDays) == 0 {
-			errs = append(errs, "byDays must contain at least one weekday for a weekly rotation")
-		}
-		if s.ShiftMinutes != nil {
-			errs = append(errs, "shiftMinutes must be null for a weekly rotation")
-		}
-		s.ByDays = sortDays(s.ByDays)
-		s.RotationLengthDays = 7
-	case "daily":
-		if len(s.ByDays) > 0 {
-			errs = append(errs, "byDays must be empty for a daily rotation")
-		}
-		if s.ShiftMinutes != nil && *s.ShiftMinutes != dailyShift {
-			errs = append(errs, fmt.Sprintf("shiftMinutes must be %d (or null) for a daily rotation", dailyShift))
-		}
-		daily := int64(dailyShift)
-		s.ShiftMinutes = &daily
-		s.ByDays = []string{}
-		s.RotationLengthDays = 1
-	case "custom":
-		if s.ShiftMinutes == nil {
-			errs = append(errs, "shiftMinutes is required for a custom rotation")
-		}
-		if len(s.ByDays) > 0 {
-			errs = append(errs, "byDays must be empty for a custom rotation")
-		}
-		s.ByDays = []string{}
-		if s.ShiftMinutes != nil {
-			s.RotationLengthDays = int64(math.Max(1, math.Round(float64(*s.ShiftMinutes)/dailyShift)))
+// keptIDs is the stored rotation id each rotation of a write keeps: the id it
+// sends, else the stored rotation of the same name (case ignored) that no
+// rotation of the write claims by its id.
+func keptIDs(raw []input, stored []rotation) []string {
+	sent := make([]string, len(raw))
+	claimed := map[string]bool{}
+	for i, in := range raw {
+		var id string
+		if in.has("id") && json.Unmarshal(in["id"], &id) == nil {
+			sent[i] = strings.ToLower(id)
+			claimed[sent[i]] = true
 		}
 	}
-	return s, errs
+	byName := map[string]string{}
+	for _, r := range stored {
+		if !claimed[r.ID] {
+			byName[strings.ToLower(r.Name)] = r.ID
+		}
+	}
+	for i, in := range raw {
+		if sent[i] != "" {
+			continue
+		}
+		var name string
+		_ = json.Unmarshal(in["name"], &name)
+		key := strings.ToLower(strings.TrimSpace(name))
+		sent[i] = byName[key]
+		delete(byName, key)
+	}
+	return sent
+}
+
+func findByID(stored []rotation, id string) (rotation, bool) {
+	for _, r := range stored {
+		if id != "" && r.ID == id {
+			return r, true
+		}
+	}
+	return rotation{}, false
+}
+
+func dropAnchorError(errs []string, at string) []string {
+	out := errs[:0:0]
+	for _, e := range errs {
+		if e != at+"anchorDate must be within a year from now" {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// readRotation parses and normalizes one rotation; the anchor bound is
+// checked against the fake's clock (and lifted by the caller for a kept one).
+func readRotation(f *acctest.FakeAPI, in input, at string) (rotation, []string) {
+	errs := unknownKeys(in, rotationKeys, at)
+	r := rotation{ByDays: []string{}, Source: readSource(in, at, &errs)}
+	r.Name = readRotationIdentity(in, at, &errs)
+	if r.Source == sourceCalendar {
+		r = readCalendarRotation(r, in, at, &errs)
+		return r, errs
+	}
+	if in.has("calendar") && !in.isNull("calendar") {
+		errs = append(errs, at+"calendar is only read on a calendar rotation (source 'calendar')")
+	}
+	for _, key := range []string{"rotationType", "anchorDate", "participants"} {
+		if !in.has(key) {
+			errs = append(errs, at+key+" should not be empty")
+		}
+	}
+	if decode(in, "rotationType", &r.RotationType, false, &errs, at) && !contains(rotTypes, r.RotationType) {
+		errs = append(errs, at+"rotationType must be one of the following values: "+strings.Join(rotTypes, ", "))
+	}
+	var anchor string
+	if decode(in, "anchorDate", &anchor, false, &errs, at) {
+		t, err := time.Parse(time.RFC3339Nano, anchor)
+		if err != nil {
+			errs = append(errs, at+"anchorDate must be a valid ISO 8601 date string with an offset")
+		}
+		r.Anchor = t.UTC().Truncate(time.Millisecond)
+		if err == nil && r.Anchor.Sub(clock(f)) > anchorMaxAhead {
+			errs = append(errs, at+"anchorDate must be within a year from now")
+		}
+	}
+	if decode(in, "byDays", &r.ByDays, true, &errs, at) && !allWeekdays(r.ByDays) {
+		errs = append(errs, at+"each value in byDays must be one of the following values: "+strings.Join(acctest.Weekdays, ", "))
+	}
+	var minutes int64
+	if decode(in, "shiftMinutes", &minutes, true, &errs, at) {
+		if minutes < minShift || minutes > maxShift {
+			errs = append(errs, fmt.Sprintf("%sshiftMinutes must be between %d and %d", at, minShift, maxShift))
+		}
+		r.ShiftMinutes = &minutes
+	}
+	var participants []input
+	if decode(in, "participants", &participants, false, &errs, at) {
+		var perrs []string
+		r.Participants, perrs = readParticipants(f, participants, at)
+		errs = append(errs, perrs...)
+	}
+	var windows []input
+	if decode(in, "activeWindows", &windows, true, &errs, at) {
+		var werrs []string
+		r.Windows, werrs = readWindows(windows, at)
+		errs = append(errs, werrs...)
+	}
+	r, cerrs := normalize(r, at)
+	return r, append(errs, cerrs...)
+}
+
+// readRotationIdentity reads a rotation's id (checked, not kept: the caller
+// matches it) and returns its name, trimmed.
+func readRotationIdentity(in input, at string, errs *[]string) string {
+	if !in.has("name") {
+		*errs = append(*errs, at+"name should not be empty")
+	}
+	var id string
+	if decode(in, "id", &id, false, errs, at) && !acctest.IsUUID(id) {
+		*errs = append(*errs, at+"id must be a UUID")
+	}
+	var name string
+	if decode(in, "name", &name, false, errs, at) {
+		name = strings.TrimSpace(name)
+		if n := utf8.RuneCountInString(name); n < 1 || n > maxRotationName {
+			*errs = append(*errs, fmt.Sprintf("%sname must be between 1 and %d characters", at, maxRotationName))
+		}
+	}
+	return name
+}
+
+// readParticipants resolves participants as the platform does: a user is the
+// user id of an active member or the member id of a pending invitation (the
+// member id of a member with an account is refused), a team one the
+// organization holds.
+func readParticipants(f *acctest.FakeAPI, raw []input, at string) ([]participant, []string) {
+	if len(raw) > maxParticipants {
+		return nil, []string{fmt.Sprintf("%sparticipants must contain no more than %d elements", at, maxParticipants)}
+	}
+	var errs []string
+	out := make([]participant, 0, len(raw))
+	for j, in := range raw {
+		pat := fmt.Sprintf("%sparticipants.%d.", at, j)
+		errs = append(errs, unknownKeys(in, participantKeys, pat)...)
+		var p participant
+		decode(in, "type", &p.Type, false, &errs, pat)
+		if decode(in, "id", &p.ID, false, &errs, pat) && !acctest.IsUUID(p.ID) {
+			errs = append(errs, pat+"id must be a UUID")
+			continue
+		}
+		// Postgres compares uuid values case-insensitively.
+		p.ID = strings.ToLower(p.ID)
+		name, refusal := resolve(f, p.Type, p.ID)
+		if refusal != "" {
+			errs = append(errs, fmt.Sprintf("%sparticipants.%d %s", at, j, refusal))
+			continue
+		}
+		p.Name = name
+		out = append(out, p)
+	}
+	return out, errs
+}
+
+// resolve returns the participant's name, or why it is refused.
+func resolve(f *acctest.FakeAPI, typ, id string) (name, refusal string) {
+	switch typ {
+	case "user":
+		if name, ok := f.ActiveUser(id); ok {
+			return name, ""
+		}
+		for _, m := range f.Members {
+			switch {
+			case m.Status == "invited" && m.UserID == nil && m.ID == id:
+				return m.Email, ""
+			case m.Status == "active" && m.UserID != nil && m.ID == id:
+				return "", "is the member id of a member with an account: name them by their userId " + *m.UserID
+			}
+		}
+	case "team":
+		if name, ok := f.Lookup("team", id); ok {
+			return name, ""
+		}
+	}
+	return "", "is not a member or a team of this organization"
+}
+
+func readWindows(raw []input, at string) ([]window, []string) {
+	if len(raw) > maxWindows {
+		return nil, []string{fmt.Sprintf("%sactiveWindows must contain no more than %d elements", at, maxWindows)}
+	}
+	var errs []string
+	out := make([]window, 0, len(raw))
+	for j, in := range raw {
+		wat := fmt.Sprintf("%sactiveWindows.%d.", at, j)
+		errs = append(errs, unknownKeys(in, windowKeys, wat)...)
+		var w window
+		if decode(in, "days", &w.Days, false, &errs, wat) && (len(w.Days) == 0 || !allWeekdays(w.Days)) {
+			errs = append(errs, wat+"days must hold weekday codes, at least one")
+		}
+		for _, field := range []struct {
+			key string
+			out *string
+		}{{"from", &w.From}, {"to", &w.To}} {
+			if decode(in, field.key, field.out, false, &errs, wat) && minutesOfDay(*field.out) < 0 {
+				errs = append(errs, wat+field.key+" must be HH:MM (24h)")
+			}
+		}
+		w.Days = acctest.Ordered(w.Days, acctest.Weekdays)
+		out = append(out, w)
+	}
+	return out, errs
+}
+
+// normalize applies the cadence rules to one rotation.
+func normalize(r rotation, at string) (rotation, []string) {
+	var errs []string
+	switch r.RotationType {
+	case "weekly":
+		if len(r.ByDays) == 0 {
+			errs = append(errs, at+"byDays is required (at least one weekday) when rotationType is weekly")
+		}
+		if r.ShiftMinutes != nil {
+			errs = append(errs, at+"shiftMinutes must be null or absent when rotationType is weekly")
+		}
+		r.ByDays = acctest.Ordered(r.ByDays, acctest.Weekdays)
+		r.RotationLengthDays = 7
+	case "daily":
+		if len(r.ByDays) > 0 {
+			errs = append(errs, at+"byDays must be empty or absent when rotationType is daily")
+		}
+		if r.ShiftMinutes != nil && *r.ShiftMinutes != dailyShift {
+			errs = append(errs, fmt.Sprintf("%sshiftMinutes must be %d (or absent) when rotationType is daily", at, dailyShift))
+		}
+		daily := int64(dailyShift)
+		r.ShiftMinutes = &daily
+		r.ByDays = []string{}
+		r.RotationLengthDays = 1
+	case "custom":
+		if r.ShiftMinutes == nil {
+			errs = append(errs, at+"shiftMinutes is required when rotationType is custom")
+		}
+		if len(r.ByDays) > 0 {
+			errs = append(errs, at+"byDays must be empty or absent when rotationType is custom")
+		}
+		r.ByDays = []string{}
+		if r.ShiftMinutes != nil {
+			r.RotationLengthDays = int64(math.Max(1, math.Round(float64(*r.ShiftMinutes)/dailyShift)))
+		}
+	}
+	return r, errs
 }
 
 // ── response ──────────────────────────────────────────────────────────────
 
-func render(s schedule, now time.Time) view {
-	current, next := rotation(s, now)
+func render(f *acctest.FakeAPI, s schedule, now time.Time) view {
+	rotations := make([]rotationView, 0, len(s.Rotations))
+	for _, r := range s.Rotations {
+		windows := append([]window{}, r.Windows...)
+		rotations = append(rotations, rotationView{
+			ID:                 r.ID,
+			Name:               r.Name,
+			RotationType:       r.RotationType,
+			ByDays:             append([]string{}, r.ByDays...),
+			ShiftMinutes:       r.ShiftMinutes,
+			RotationLengthDays: r.RotationLengthDays,
+			AnchorDate:         r.Anchor.UTC().Format(wireTime),
+			HandoffTime:        r.Anchor.In(zone(s.Timezone)).Format("15:04"),
+			Participants:       append([]participant{}, r.Participants...),
+			ActiveWindows:      windows,
+			Source:             r.Source,
+			Calendar:           renderFeed(r),
+		})
+	}
 	return view{
-		ID:                 s.ID,
-		Name:               s.Name,
-		Color:              s.Color,
-		Timezone:           s.Timezone,
-		RotationType:       s.RotationType,
-		ByDays:             append([]string{}, s.ByDays...),
-		ShiftMinutes:       s.ShiftMinutes,
-		RotationLengthDays: s.RotationLengthDays,
-		AnchorDate:         s.Anchor.UTC().Format(wireTime),
-		HandoffTime:        s.Anchor.In(zone(s.Timezone)).Format("15:04"),
-		Participants:       append([]participant{}, s.Participants...),
-		ICSURL:             PublicBaseURL + "/on-call/ical/" + s.ICSToken,
-		CurrentOnCall:      current,
-		NextHandoffAt:      next,
-		CreatedAt:          s.CreatedAt,
-		UpdatedAt:          s.UpdatedAt,
+		ID:            s.ID,
+		Name:          s.Name,
+		Color:         s.Color,
+		Timezone:      s.Timezone,
+		Rotations:     rotations,
+		ICSURL:        PublicBaseURL + "/on-call/ical/" + s.ICSToken,
+		RespondersNow: holders(f, s, now),
+		CreatedAt:     s.CreatedAt,
+		UpdatedAt:     s.UpdatedAt,
 	}
 }
 
-// rotation computes who is on call at now and the next hand-off: shift k goes
-// to participants[k mod n]; before the anchor the first participant is on call.
-func rotation(s schedule, now time.Time) (*participant, *string) {
-	n := len(s.Participants)
-	if n == 0 {
-		return nil, nil
+// holders lists the user holding each rotation at t, each once; a team
+// holds the pager for nobody here.
+func holders(f *acctest.FakeAPI, s schedule, t time.Time) []responder {
+	out := []responder{}
+	seen := map[string]bool{}
+	for _, r := range s.Rotations {
+		if len(r.Participants) == 0 {
+			continue
+		}
+		count := handoffs(r, t)
+		holder := r.Participants[0]
+		if count > 0 {
+			holder = r.Participants[(count-1)%len(r.Participants)]
+		}
+		if holder.Type != "user" || seen[holder.ID] {
+			continue
+		}
+		seen[holder.ID] = true
+		_, pageable := f.ActiveUser(holder.ID)
+		out = append(out, responder{UserID: holder.ID, Name: holder.Name, Pageable: pageable})
 	}
-	count, next := handoffs(s, now)
-	index := 0
-	if count > 0 {
-		index = (count - 1) % n
-	}
-	current := s.Participants[index]
-	at := next.UTC().Format(wireTime)
-	return &current, &at
+	return out
 }
 
-// handoffs counts the hand-offs at or before now and returns the next one.
+// handoffs counts the hand-offs at or before now. Shift k goes to
+// participants[k mod n]; before the anchor the first participant is on call.
 //
 // Weekly rotations hand off on each listed weekday at the anchor's time of
 // day, with weekdays evaluated in UTC (the platform's rotation engine runs in
 // UTC and documents it on the API): the schedule's timezone only affects the
-// derived handoffTime, never which day a hand-off lands on.
-func handoffs(s schedule, now time.Time) (int, time.Time) {
-	if s.RotationType == "weekly" && len(s.ByDays) > 0 {
+// derived handoffTime and the active windows.
+func handoffs(r rotation, now time.Time) int {
+	if now.Before(r.Anchor) {
+		return 0
+	}
+	if r.RotationType == "weekly" && len(r.ByDays) > 0 {
 		count := 0
-		for d := 0; ; d++ {
-			at := s.Anchor.Add(time.Duration(d) * 24 * time.Hour)
-			if !contains(s.ByDays, goWeekday[at.UTC().Weekday()]) {
-				continue
+		for at := r.Anchor; !at.After(now); at = at.Add(day) {
+			if contains(r.ByDays, goWeekday[at.UTC().Weekday()]) {
+				count++
 			}
-			if at.After(now) {
-				return count, at
-			}
-			count++
 		}
+		return count
 	}
-	minutes := s.RotationLengthDays * dailyShift
-	if s.ShiftMinutes != nil {
-		minutes = *s.ShiftMinutes
+	return int(now.Sub(r.Anchor)/shiftOf(r)) + 1
+}
+
+func shiftOf(r rotation) time.Duration {
+	minutes := r.RotationLengthDays * dailyShift
+	if r.ShiftMinutes != nil {
+		minutes = *r.ShiftMinutes
 	}
-	shift := time.Duration(max(minutes, 1)) * time.Minute
-	if now.Before(s.Anchor) {
-		return 0, s.Anchor
+	return time.Duration(max(minutes, 1)) * time.Minute
+}
+
+// minutesOfDay reads "HH:MM" (24h); -1 when malformed.
+func minutesOfDay(s string) int {
+	var h, m int
+	if len(s) != 5 || s[2] != ':' {
+		return -1
 	}
-	count := int(now.Sub(s.Anchor)/shift) + 1
-	return count, s.Anchor.Add(time.Duration(count) * shift)
+	if _, err := fmt.Sscanf(s, "%02d:%02d", &h, &m); err != nil || h > 23 || m > 59 {
+		return -1
+	}
+	return h*60 + m
 }
 
 func zone(tz string) *time.Location {
@@ -496,14 +779,13 @@ func zone(tz string) *time.Location {
 	return loc
 }
 
-func sortDays(days []string) []string {
-	out := []string{}
-	for _, d := range weekdays {
-		if contains(days, d) {
-			out = append(out, d)
+func allWeekdays(days []string) bool {
+	for _, d := range days {
+		if !contains(acctest.Weekdays, d) {
+			return false
 		}
 	}
-	return out
+	return true
 }
 
 func contains(list []string, v string) bool {

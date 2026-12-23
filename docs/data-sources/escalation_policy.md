@@ -46,7 +46,10 @@ output "payments_first_step_targets" {
 
 - `created_at` (String) Creation time (RFC 3339).
 - `description` (String) Description, null when none.
-- `steps` (Attributes List) Escalation steps, in ladder order (empty when the policy pages nobody). (see [below for nested schema](#nestedatt--steps))
+- `fallback_policy_id` (String) ID of the escalation policy that takes the incident over once every pass went unacknowledged; null when none, and once that policy is deleted.
+- `repeat_count` (Number) How many more times the steps run, from the first, while nobody acknowledges the incident: `0` when they run once.
+- `repeat_delay_minutes` (Number) Minutes after the last step before each repeat, and before the policy falls back to its fallback policy.
+- `steps` (Attributes List) Escalation steps, in ladder order (empty when the policy has no step). (see [below for nested schema](#nestedatt--steps))
 - `updated_at` (String) Last modification time (RFC 3339).
 - `used_by` (Attributes) How many objects page through this policy. (see [below for nested schema](#nestedatt--used_by))
 
@@ -56,18 +59,47 @@ output "payments_first_step_targets" {
 Read-Only:
 
 - `channel_ids` (Set of String) Notification channel IDs the step posts to.
-- `delay_minutes` (Number) Minutes to wait after the previous step before paging this one.
-- `methods` (Set of String) Paging methods: `call`, `sms`, `email`, `push`.
-- `targets` (Attributes List) Who the step pages. (see [below for nested schema](#nestedatt--steps--targets))
+- `delay_minutes` (Number) Minutes to wait after the previous step before paging this one, testing its rule, or reaching its runbook.
+- `hand_off_policy_id` (String) ID of the escalation policy a `hand_off` rule hands the incident to; null on any other step, and once that policy is deleted.
+- `kind` (String) `page`: the step pages its targets, or runs the policy of `run_policy_id`. `rule`: the step pages nobody and tests its `rule`. `runbook`: the step pages nobody and holds the policy's `runbook`.
+- `methods` (Set of String) Paging methods: `call`, `sms`, `email`, `push`. Empty when the step uses the incident's severity.
+- `rule` (Attributes) The rule of a rule step, null on any other step: when the ladder reaches the step and `condition` holds, `action` runs. (see [below for nested schema](#nestedatt--steps--rule))
+- `run_policy_id` (String) ID of the escalation policy a page step runs instead of paging, or a `run` rule runs when its condition holds; null on any other step, and once that policy is deleted.
+- `runbook` (String) The runbook of a runbook step, the policy's: the Markdown steps to follow, or a link to them. Null on any other step.
+- `targets` (Attributes List) Who the step pages (empty on a rule step, on a runbook step and on a step that runs a policy). (see [below for nested schema](#nestedatt--steps--targets))
+- `uses_incident_severity` (Boolean) Whether the step pages with the methods of the incident's severity instead of its own.
+
+<a id="nestedatt--steps--rule"></a>
+### Nested Schema for `steps.rule`
+
+Read-Only:
+
+- `action` (String) `hand_off` (to the policy named by `hand_off_policy_id`), `stop` (nobody else is paged) or `run` (the policy named by `run_policy_id` runs, then this ladder goes on).
+- `condition` (Attributes) What the rule tests. Only the attributes of its `type` are set. (see [below for nested schema](#nestedatt--steps--rule--condition))
+
+<a id="nestedatt--steps--rule--condition"></a>
+### Nested Schema for `steps.rule.condition`
+
+Read-Only:
+
+- `days` (Set of String) For `time`: the days the window starts on (`MO` to `SU`).
+- `from` (String) For `time`: when the window starts, `HH:MM`.
+- `severity_ids` (Set of String) For `severity`: the IDs of the severities the condition holds for; empty once they are all deleted.
+- `sources` (Set of String) For `source`: what opened the incident, any of `monitor`, `heartbeat`, `alert_rule`.
+- `timezone` (String) For `time`: the IANA time zone the window is read in.
+- `to` (String) For `time`: when the window ends, `HH:MM`; the next day when it is not after `from`.
+- `type` (String) `time` (a weekly window), `severity` (the incident's severity) or `source` (what opened the incident).
+
+
 
 <a id="nestedatt--steps--targets"></a>
 ### Nested Schema for `steps.targets`
 
 Read-Only:
 
-- `id` (String) User ID (`user`) or on-call schedule ID (`schedule`); null for `everyone`.
+- `id` (String) User ID (`user`), on-call schedule ID (`schedule`) or team ID (`team`); null for `everyone`.
 - `label` (String) Display name resolved when the policy was last written.
-- `type` (String) `user`, `schedule` or `everyone`.
+- `type` (String) `user`, `schedule`, `team` or `everyone`.
 
 
 

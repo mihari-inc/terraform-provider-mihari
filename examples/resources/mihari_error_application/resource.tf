@@ -19,8 +19,9 @@ resource "mihari_error_application" "checkout" {
   token_rotation = "1"
 }
 
-# The DSN embeds the application's public key, which authenticates ingestion:
-# treat it as a secret (it never changes and cannot be rotated).
+# The DSN embeds the application's public key, which authenticates the
+# Sentry-compatible ingest routes: keep it out of plain outputs (it never
+# changes and cannot be rotated).
 output "web_sentry_dsn" {
   value     = mihari_error_application.web.dsn
   sensitive = true

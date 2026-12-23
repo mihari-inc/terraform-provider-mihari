@@ -3,23 +3,29 @@
 page_title: "mihari_on_call_schedule Resource - Mihari"
 subcategory: ""
 description: |-
-  Manages an on-call schedule: a perpetual, gap-free rotation over an ordered list of participants. Escalation policies page whoever is on call by targeting the schedule (mihari_escalation_policy step target { type = "schedule", id = mihari_on_call_schedule.x.id }).
-  Applying a change hands the pager over immediately. The rotation is recomputed from start on every read: changing participants (adding, removing or reordering), start, rotation_type, weekdays or shift_minutes can change who is on call right now and reshuffles every future shift.
-  Billing. On the Platform plan, every participant of a schedule targeted by an escalation step that pages by SMS or phone call counts as a billable SMS/call responder: adding a participant can increase the invoice.
-  Drift. Offboarding a member removes them from participants server-side, and editing the rotation in the web UI re-anchors start; the next plan shows both as changes to restore.
+  Manages an on-call schedule: its rotations, on call together. At any instant, every rotation active then pages its holder, and the schedule pages all of them. Escalation policies page whoever is on call by targeting the schedule (mihari_escalation_policy step target { type = "schedule", id = mihari_on_call_schedule.x.id }).
+  The resource owns every rotation. A rotation, participant or time range added in the web app shows as drift, and the next apply removes it. Rotations are matched by name: renaming one gives it a new id, and the calendar feed's events of it are replaced.
+  Calendar rotations. A rotation with source = "calendar" takes its people on call from the calendar events of an iCal feed (calendar) instead of a cadence: it has no start, rotation_type, weekdays, shift_minutes, participants or active_windows, and a stretch that no calendar shift covers has nobody on call for it. Its address is write-only (calendar.url_wo, Terraform ≥ 1.11): never in the state, sent when calendar.url_wo_version changes.
+  Applying a change hands the pager over immediately. A rotation is recomputed from its start on every read: changing its participants (adding, removing or reordering), start, rotation_type, weekdays, shift_minutes or active_windows can change who is on call right now and reshuffles every future shift. A calendar rotation's people change when its calendar does, within 15 minutes. Time ranges can leave stretches with nobody on call.
+  Billing. On the Platform plan, every person a schedule can page, when an escalation step pages it by SMS or phone call, counts as a billable SMS/call responder: adding a participant can increase the invoice.
+  Drift. Offboarding a member, or deleting a team, removes them from participants server-side; the next plan shows it as a change to restore, which the API refuses until the configuration drops them.
   The schedule is never replaced: replacing it would change its ID (escalation policies would target a deleted schedule) and its calendar feed URL (ics_url), breaking every calendar subscription. Destroying a schedule that an escalation policy still targets fails (HTTP 409) until the policy no longer references it.
   ~> Removing a schedule and its policy references in the same change fails. Terraform destroys the schedule before it updates the policies that referenced it, so the API answers HTTP 409 on every apply. Apply the policy change first (terraform apply -target=mihari_escalation_policy.<name>), then apply again to delete the schedule; or add lifecycle { create_before_destroy = true } to the schedule and apply once before removing it, so Terraform updates the policies first.
 ---
 
 # mihari_on_call_schedule (Resource)
 
-Manages an on-call schedule: a perpetual, gap-free rotation over an ordered list of participants. Escalation policies page whoever is on call by targeting the schedule (`mihari_escalation_policy` step target `{ type = "schedule", id = mihari_on_call_schedule.x.id }`).
+Manages an on-call schedule: its rotations, on call together. At any instant, every rotation active then pages its holder, and the schedule pages all of them. Escalation policies page whoever is on call by targeting the schedule (`mihari_escalation_policy` step target `{ type = "schedule", id = mihari_on_call_schedule.x.id }`).
 
-**Applying a change hands the pager over immediately.** The rotation is recomputed from `start` on every read: changing `participants` (adding, removing or reordering), `start`, `rotation_type`, `weekdays` or `shift_minutes` can change who is on call right now and reshuffles every future shift.
+**The resource owns every rotation.** A rotation, participant or time range added in the web app shows as drift, and the next apply removes it. Rotations are matched by `name`: renaming one gives it a new `id`, and the calendar feed's events of it are replaced.
 
-**Billing.** On the Platform plan, every participant of a schedule targeted by an escalation step that pages by SMS or phone call counts as a billable SMS/call responder: adding a participant can increase the invoice.
+**Calendar rotations.** A rotation with `source = "calendar"` takes its people on call from the calendar events of an iCal feed (`calendar`) instead of a cadence: it has no `start`, `rotation_type`, `weekdays`, `shift_minutes`, `participants` or `active_windows`, and a stretch that no calendar shift covers has nobody on call for it. Its address is write-only (`calendar.url_wo`, Terraform ≥ 1.11): never in the state, sent when `calendar.url_wo_version` changes.
 
-**Drift.** Offboarding a member removes them from `participants` server-side, and editing the rotation in the web UI re-anchors `start`; the next plan shows both as changes to restore.
+**Applying a change hands the pager over immediately.** A rotation is recomputed from its `start` on every read: changing its `participants` (adding, removing or reordering), `start`, `rotation_type`, `weekdays`, `shift_minutes` or `active_windows` can change who is on call right now and reshuffles every future shift. A calendar rotation's people change when its calendar does, within 15 minutes. Time ranges can leave stretches with nobody on call.
+
+**Billing.** On the Platform plan, every person a schedule can page, when an escalation step pages it by SMS or phone call, counts as a billable SMS/call responder: adding a participant can increase the invoice.
+
+**Drift.** Offboarding a member, or deleting a team, removes them from `participants` server-side; the next plan shows it as a change to restore, which the API refuses until the configuration drops them.
 
 The schedule is never replaced: replacing it would change its ID (escalation policies would target a deleted schedule) and its calendar feed URL (`ics_url`), breaking every calendar subscription. Destroying a schedule that an escalation policy still targets fails (HTTP 409) until the policy no longer references it.
 
@@ -38,41 +44,73 @@ data "mihari_member" "bob" {
   email = "bob@example.com"
 }
 
-# Weekly: Ana takes the pager on Monday at 09:00 Paris time, Bob on Thursday
-# at 09:00, then Ana again the next Monday. Each shift lasts until the next
-# listed day, so nights and weekends are covered too. Weekdays are UTC
-# weekdays: they only differ from Paris days for hand-offs near midnight.
+# Two rotations on call together. "Weekly": Ana takes the pager on Monday at
+# 09:00 Paris time, Bob on Thursday at 09:00, then Ana again the next Monday;
+# each shift lasts until the next listed day. Weekdays are UTC weekdays: they
+# only differ from Paris days for hand-offs near midnight. "Office hours":
+# Bob also answers on weekdays from 09:00 to 18:00, Paris time.
 resource "mihari_on_call_schedule" "payments_primary" {
-  name          = "Payments primary"
-  color         = "violet"
-  timezone      = "Europe/Paris"
-  start         = "2026-01-05T09:00:00+01:00"
-  rotation_type = "weekly"
-  weekdays      = ["MO", "TH"]
-  participants  = [data.mihari_member.ana.user_id, data.mihari_member.bob.user_id]
+  name     = "Payments primary"
+  color    = "violet"
+  timezone = "Europe/Paris"
+
+  rotations = [
+    {
+      name          = "Weekly"
+      start         = "2026-01-05T09:00:00+01:00"
+      rotation_type = "weekly"
+      weekdays      = ["MO", "TH"]
+      participants = [
+        { type = "user", id = data.mihari_member.ana.user_id },
+        { type = "user", id = data.mihari_member.bob.user_id },
+      ]
+    },
+    {
+      name          = "Office hours"
+      start         = "2026-01-05T09:00:00+01:00"
+      rotation_type = "daily"
+      participants  = [{ type = "user", id = data.mihari_member.bob.user_id }]
+      active_windows = [
+        { days = ["MO", "TU", "WE", "TH", "FR"], from = "09:00", to = "18:00" },
+      ]
+    },
+  ]
 }
 
-# Daily: a new participant every 24 hours at 08:00 New York time.
+# Daily: a new participant every 24 hours at 08:00 New York time, around the
+# clock.
 resource "mihari_on_call_schedule" "support" {
-  name          = "Support"
-  timezone      = "America/New_York"
-  start         = "2026-01-05T08:00:00-05:00"
-  rotation_type = "daily"
-  participants  = [data.mihari_member.bob.user_id, data.mihari_member.ana.user_id]
+  name     = "Support"
+  timezone = "America/New_York"
+
+  rotations = [{
+    name          = "Support"
+    start         = "2026-01-05T08:00:00-05:00"
+    rotation_type = "daily"
+    participants = [
+      { type = "user", id = data.mihari_member.bob.user_id },
+      { type = "user", id = data.mihari_member.ana.user_id },
+    ]
+  }]
 }
 
 # Custom: 12-hour shifts from 07:00 UTC. The list is the rotation order and
-# may repeat people: Ana gets two shifts out of three.
+# may repeat people: Ana gets two shifts out of three. A team (its ID from
+# "Copy team ID" in Settings › Organization › Teams) pages its members.
 resource "mihari_on_call_schedule" "infrastructure" {
-  name          = "Infrastructure"
-  start         = "2026-01-05T07:00:00Z"
-  rotation_type = "custom"
-  shift_minutes = 720
-  participants = [
-    data.mihari_member.ana.user_id,
-    data.mihari_member.bob.user_id,
-    data.mihari_member.ana.user_id,
-  ]
+  name = "Infrastructure"
+
+  rotations = [{
+    name          = "12-hour shifts"
+    start         = "2026-01-05T07:00:00Z"
+    rotation_type = "custom"
+    shift_minutes = 720
+    participants = [
+      { type = "user", id = data.mihari_member.ana.user_id },
+      { type = "user", id = data.mihari_member.bob.user_id },
+      { type = "user", id = data.mihari_member.ana.user_id },
+    ]
+  }]
 }
 
 # Page whoever is on call with an escalation policy step target:
@@ -80,7 +118,7 @@ resource "mihari_on_call_schedule" "infrastructure" {
 #   targets = [{ type = "schedule", id = mihari_on_call_schedule.payments_primary.id }]
 
 output "payments_primary_calendar" {
-  description = "Private iCalendar feed of the rotation: anyone with the URL can read it."
+  description = "Private iCalendar feed of the schedule: anyone with the URL can read it."
   value       = mihari_on_call_schedule.payments_primary.ics_url
   sensitive   = true
 }
@@ -92,29 +130,79 @@ output "payments_primary_calendar" {
 ### Required
 
 - `name` (String) Display name, 1–120 characters without leading or trailing spaces. Not unique.
-- `participants` (List of String) Ordered rotation: user IDs (`data.mihari_member.<name>.user_id`, not the membership `id`) of active members, 1–50 entries. Shift *k* goes to entry *k mod n*, so order matters and duplicates weight the rotation (`[a, b, a]` gives `a` two shifts out of three). Pending invitations cannot be participants.
-- `rotation_type` (String) Cadence of the rotation:
-  - `daily`: a new participant every 24 hours at the time of day of `start` (`shift_minutes` is 1440);
-  - `weekly`: a hand-off on each day of `weekdays` (UTC weekdays), at the time of day of `start`; each shift lasts until the next listed day (the last listed day's participant keeps the pager over the gap);
-  - `custom`: a new participant every `shift_minutes` minutes from `start`.
-- `start` (String) First hand-off, as an RFC 3339 timestamp with its UTC offset (e.g. `2026-01-05T09:00:00+01:00`). Its time of day is the hand-off time of every shift. Compared as an instant: `2026-01-05T09:00:00+01:00` and `2026-01-05T08:00:00Z` are the same value, and your spelling is kept in state. An imported schedule spells it in its `timezone` (a configuration written with another offset shows one in-place update that changes nothing server-side). A `start` in the future puts the first participant on call until then.
+- `rotations` (Attributes List) The schedule's rotations, 1–10, on call together. Their order is the order the web app lists them in. (see [below for nested schema](#nestedatt--rotations))
 
 ### Optional
 
 - `color` (String) Color of the schedule in the web UI: one of `aqua`, `violet`, `green`, `amber`, `coral`. Defaults to `aqua`; removing the attribute resets it to `aqua`.
-- `shift_minutes` (Number) Length of each shift in minutes (15–525600, e.g. `720` for 12 hours). Required when `rotation_type` is `custom`; must be omitted for `weekly` (null in state); for `daily` it is always `1440` (omit it or set `1440`).
-- `timezone` (String) IANA time zone of the schedule (e.g. `Europe/Paris`). It sets how the schedule is displayed and the zone `handoff_time` is expressed in; shifts themselves are computed from the absolute instant `start` with fixed lengths in UTC, so they do not follow daylight-saving changes (a 09:00 `Europe/Paris` hand-off anchored in winter happens at 10:00 local time in summer). Defaults to `UTC`; removing the attribute resets it to `UTC`.
-- `weekdays` (Set of String) Hand-off days of a `weekly` rotation, as RRULE codes `MO`, `TU`, `WE`, `TH`, `FR`, `SA`, `SU`. Required when `rotation_type` is `weekly`, must be omitted otherwise.
-
-**Days are UTC weekdays**, not days in `timezone`: the platform hands off on each listed UTC weekday at the UTC time of day of `start`. They only differ when the hand-off time falls on another calendar day in UTC: Monday 00:30 in `Europe/Paris` is Sunday 23:30 UTC, so a Monday 00:30 Paris hand-off is written `SU`.
+- `timezone` (String) IANA time zone of the schedule (e.g. `Europe/Paris`). `active_windows` are read in it, with its daylight-saving rules, and each rotation's `handoff_time` is expressed in it. Shifts themselves are computed from the absolute instant `start` with fixed lengths in UTC, so they do not follow daylight-saving changes (a 09:00 `Europe/Paris` hand-off anchored in winter happens at 10:00 local time in summer). Defaults to `UTC`; removing the attribute resets it to `UTC`.
 
 ### Read-Only
 
 - `created_at` (String) Creation timestamp (RFC 3339).
-- `handoff_time` (String) Time of day of the hand-offs (`HH:MM`), derived from `start` in `timezone`.
 - `ics_url` (String, Sensitive) Private iCalendar feed of the schedule's shifts. **Secret:** anyone with the URL can read participant names and the next 180 days of shifts without signing in.
 - `id` (String) Schedule ID (UUID). Use it as an escalation policy `schedule` target and to import the schedule.
-- `participant_names` (List of String) Display names of `participants`, in the same order (the user's name, or email when unnamed).
+
+<a id="nestedatt--rotations"></a>
+### Nested Schema for `rotations`
+
+Required:
+
+- `name` (String) Name of the rotation, 1–80 characters without leading or trailing spaces, unique in the schedule (case ignored). It identifies the rotation: renaming it gives it a new `id`.
+
+Optional:
+
+- `active_windows` (Attributes List) When the rotation is on call (the web app's *time ranges*), 1–14 windows read in the schedule's `timezone`. Omit it for around the clock. Outside its windows the rotation pages nobody. (see [below for nested schema](#nestedatt--rotations--active_windows))
+- `calendar` (Attributes) The iCal feed of a calendar rotation: required when `source` is `calendar`, must be omitted otherwise. Mihari reads it every 15 minutes, and after a write that sends its address or changes `match_mode`; the people on call are the members its calendar events name, from a day back to 60 days ahead. (see [below for nested schema](#nestedatt--rotations--calendar))
+- `participants` (Attributes List) Ordered rotation, 0–50 entries, required unless `source` is `calendar`. Shift *k* goes to entry *k mod n*, so order matters and duplicates weight the rotation (`[a, b, a]` gives `a` two shifts out of three). Without participants (`[]`), the rotation pages nobody. (see [below for nested schema](#nestedatt--rotations--participants))
+- `rotation_type` (String) Cadence of the rotation, required unless `source` is `calendar`:
+  - `daily`: a new participant every 24 hours at the time of day of `start` (`shift_minutes` is 1440);
+  - `weekly`: a hand-off on each day of `weekdays` (UTC weekdays), at the time of day of `start`; each shift lasts until the next listed day (the last listed day's participant keeps the pager over the gap);
+  - `custom`: a new participant every `shift_minutes` minutes from `start`.
+- `shift_minutes` (Number) Length of each shift in minutes (15–525600, e.g. `720` for 12 hours). Required when `rotation_type` is `custom`; must be omitted for `weekly` (null in state); for `daily` it is always `1440` (omit it or set `1440`).
+- `source` (String) Where the people on call come from: `cadence` (the default: `participants` take turns from `start`) or `calendar` (the members the calendar events of `calendar` name). A calendar rotation leaves out `start`, `rotation_type`, `weekdays`, `shift_minutes`, `participants` and `active_windows` (null in state). Turning a rotation into a calendar rotation or back keeps its `id`; turning it back deletes its feed.
+- `start` (String) First hand-off, as an RFC 3339 timestamp with its UTC offset (e.g. `2026-01-05T09:00:00+01:00`). Its time of day is the hand-off time of every shift. Compared as an instant: `2026-01-05T09:00:00+01:00` and `2026-01-05T08:00:00Z` are the same value, and your spelling is kept in state. An imported schedule spells it in its `timezone` (a configuration written with another offset shows one in-place update that changes nothing server-side). A `start` in the future puts the first participant on call until then; a new `start` is at most a year from now (the API refuses a later one, but keeps a stored one sent back unchanged). Required unless `source` is `calendar`.
+- `weekdays` (Set of String) Hand-off days of a `weekly` rotation, as RRULE codes `MO`, `TU`, `WE`, `TH`, `FR`, `SA`, `SU`. Required when `rotation_type` is `weekly`, must be omitted otherwise.
+
+**Days are UTC weekdays**, not days in `timezone`: the platform hands off on each listed UTC weekday at the UTC time of day of `start`. They only differ when the hand-off time falls on another calendar day in UTC: Monday 00:30 in `Europe/Paris` is Sunday 23:30 UTC, so a Monday 00:30 Paris hand-off is written `SU`.
+
+Read-Only:
+
+- `handoff_time` (String) Time of day of the hand-offs (`HH:MM`), derived from `start` in `timezone`; null for a calendar rotation.
+- `id` (String) Rotation ID, kept while the rotation keeps its `name`. The calendar feed's events carry it.
+
+<a id="nestedatt--rotations--active_windows"></a>
+### Nested Schema for `rotations.active_windows`
+
+Required:
+
+- `days` (Set of String) Days the window opens on (`MO`…`SU`), as local days in `timezone` — unlike `weekdays`, which are UTC weekdays.
+- `from` (String) Opening time, `HH:MM` (24h).
+- `to` (String) Closing time, `HH:MM` (24h). At or before `from`, the window runs into the next day (`22:00`–`06:00`); equal to `from`, it lasts 24 hours.
+
+
+<a id="nestedatt--rotations--calendar"></a>
+### Nested Schema for `rotations.calendar`
+
+Optional:
+
+- `match_mode` (String) How a calendar event names the person on call: `email_in_title_or_attendees` (a member's email address in the title, the attendees, the description or the organizer) or `name_in_title` (a member's name in the title). Defaults to `email_in_title_or_attendees`; removing the attribute resets it.
+- `provider` (String) The calendar guide the address was found with, which the address is checked against when it is sent: `google_calendar` (calendar.google.com), `outlook_calendar` (Outlook hosts) or `ical_calendar` (any public host). Omit it to skip the check. The API does not store it: an imported rotation has none.
+- `url_wo` (String, Sensitive, [Write-only](https://developer.hashicorp.com/terraform/language/resources/ephemeral#write-only-arguments)) The calendar's iCal (ICS) address, `https://` (or `webcal://`) on a public host, at most 2048 characters. **Write-only** (Terraform ≥ 1.11): the address reads the whole calendar, so it is never stored in the state, and the API never returns it. It is sent when the rotation becomes a calendar rotation and whenever `url_wo_version` changes — changing only the address does nothing. Requires `url_wo_version`. Can be fed from an ephemeral value. Omit both to keep an address set in the web app (after an import, for example): a new calendar rotation needs one.
+- `url_wo_version` (Number) Version of `url_wo`. Change it (e.g. increment it) to send a new address. Required with `url_wo`. A change of address made in the web app is not detected.
+
+
+<a id="nestedatt--rotations--participants"></a>
+### Nested Schema for `rotations.participants`
+
+Required:
+
+- `id` (String) For `user`: the member's **`user_id`** (`data.mihari_member.<name>.user_id`, not the membership `id`); a pending invitation, which has no `user_id` yet, is named by its membership `id` and pages nobody: once the person accepts, replace it with their `user_id` (the API then refuses the membership `id`). For `team`: the team ID (**Copy team ID** in Settings › Organization › Teams).
+- `type` (String) `user` (one member) or `team` (the team's active owners, admins and responders, read when paging).
+
+Read-Only:
+
+- `name` (String) Display name, filled by the API when the schedule is written: the member's name (or email), the invited address, or the team name. Shown as known after apply whenever the schedule changes.
 
 ## Import
 

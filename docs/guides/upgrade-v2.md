@@ -107,7 +107,7 @@ with the same error. Removing an entry from the state does not delete anything i
 | `steps[].call` / `sms` / `email` / `push_notification` | `steps[].methods = ["call", "sms", "email", "push"]` |
 | `steps[].members[] { type = "user", id }` | `steps[].targets[] { type = "user", id = data.mihari_member.x.user_id }` |
 | `steps[].members[] { type = "current_persons_on_call" }` | `steps[].targets[] { type = "schedule", id = mihari_on_call_schedule.x.id }` |
-| `steps[].members[] { type = "teams" }` | no equivalent — list the users, or use `{ type = "everyone" }` |
+| `steps[].members[] { type = "teams" }` | `steps[].targets[] { type = "team", id = "<team id>" }` — 1.x team ids do not carry over: recreate the team in **Settings › Organization › Teams** and use **Copy team ID** |
 | — | `steps[].channel_ids` (new): notification channels the step posts to |
 
 User targets reference the **user** ID of a member, which you look up by email with the
@@ -115,18 +115,23 @@ User targets reference the **user** ID of a member, which you look up by email w
 
 ### `mihari_on_call_calendar` + `mihari_on_call_rotation` → `mihari_on_call_schedule`
 
+A 2.x schedule holds its rotations, on call together: one schedule per 1.x calendar, one `rotations` entry per
+1.x rotation.
+
 | 1.x | 2.x |
 |---|---|
-| calendar `name` | `name` (suffix it when a calendar had several rotations: one schedule each) |
-| rotation `start_date` + `start_hour` | `start` — an RFC 3339 instant, e.g. `"2026-01-05T09:00:00+01:00"`, plus `timezone` |
+| calendar `name` | `name` |
+| rotation | an entry of `rotations`, with a `name` unique in the schedule |
+| rotation `start_date` + `start_hour` | `rotations[].start` — an RFC 3339 instant, e.g. `"2026-01-05T09:00:00+01:00"`, plus the schedule's `timezone` |
 | rotation `repeat_days` (0 = Sunday … 6 = Saturday) | `rotation_type = "weekly"` + `weekdays` (`SU`, `MO`, `TU`, `WE`, `TH`, `FR`, `SA`) |
 | every day, `duration = "24:00"` | `rotation_type = "daily"` |
 | a fixed shift length | `rotation_type = "custom"` + `shift_minutes` |
-| rotation `members[].member_id` | `participants` — **user** IDs, in rotation order |
-| `description`, `is_active`, `repeat_end`, partial-day `duration`, `rrule` | removed |
+| partial-day `duration` | `active_windows` — `{ days, from, to }` in the schedule's `timezone` |
+| rotation `members[].member_id` | `participants` — `{ type = "user", id = <user ID> }` or `{ type = "team", id = <team ID> }`, in rotation order |
+| `description`, `is_active`, `repeat_end`, `rrule` | removed |
 
-Coverage is continuous: a rotation on weekdays only also covers nights and weekends — the person of the last
-selected day keeps the pager until the next selected day.
+Without `active_windows` a rotation is on call around the clock: a weekly rotation also covers nights and weekends —
+the person of the last selected day keeps the pager until the next selected day.
 
 ### `mihari_status_page`
 

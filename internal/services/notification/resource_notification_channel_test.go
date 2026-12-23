@@ -72,18 +72,6 @@ resource "mihari_notification_channel" "test" {
 
 func attr(name string) tfjsonpath.Path { return tfjsonpath.New(name) }
 
-// captureID stores the ID of addr after a step.
-func captureID(addr string, id *string) resource.TestCheckFunc {
-	return func(s *terraform.State) error {
-		rs, ok := s.RootModule().Resources[addr]
-		if !ok {
-			return fmt.Errorf("%s not found in state", addr)
-		}
-		*id = rs.Primary.ID
-		return nil
-	}
-}
-
 // checkDestroyed verifies no channel created by the test survives.
 func checkDestroyed(env *acctest.Env) resource.TestCheckFunc {
 	return func(s *terraform.State) error {
@@ -299,7 +287,7 @@ func TestNotificationChannelResource_disappears(t *testing.T) {
 		Steps: []resource.TestStep{
 			{
 				Config: cfg,
-				Check:  captureID(res, &id),
+				Check:  acctest.CaptureID(res, &id),
 			},
 			{
 				// Deleted outside Terraform (web UI): the refresh drops it and
@@ -332,7 +320,7 @@ func TestNotificationChannelResource_outOfBandChange(t *testing.T) {
 		Steps: []resource.TestStep{
 			{
 				Config: cfg,
-				Check:  captureID(res, &id),
+				Check:  acctest.CaptureID(res, &id),
 			},
 			{
 				// Renamed, disabled and re-pointed in the web UI: Terraform

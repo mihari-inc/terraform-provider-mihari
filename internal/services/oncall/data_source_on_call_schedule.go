@@ -7,6 +7,7 @@ import (
 
 	"github.com/hashicorp/terraform-plugin-framework-validators/datasourcevalidator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
+	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
 	"github.com/hashicorp/terraform-plugin-framework/datasource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
@@ -29,35 +30,89 @@ func NewOnCallScheduleDataSource() datasource.DataSource { return &scheduleDataS
 type scheduleDataSource struct{ client *client.Client }
 
 type scheduleDataModel struct {
-	ID                  types.String `tfsdk:"id"`
-	Name                types.String `tfsdk:"name"`
-	Color               types.String `tfsdk:"color"`
-	Timezone            types.String `tfsdk:"timezone"`
-	Start               types.String `tfsdk:"start"`
-	RotationType        types.String `tfsdk:"rotation_type"`
-	Weekdays            types.Set    `tfsdk:"weekdays"`
-	ShiftMinutes        types.Int64  `tfsdk:"shift_minutes"`
-	Participants        types.List   `tfsdk:"participants"`
-	ParticipantNames    types.List   `tfsdk:"participant_names"`
-	HandoffTime         types.String `tfsdk:"handoff_time"`
-	ICSURL              types.String `tfsdk:"ics_url"`
-	CreatedAt           types.String `tfsdk:"created_at"`
-	CurrentOnCallUserID types.String `tfsdk:"current_on_call_user_id"`
-	CurrentOnCallName   types.String `tfsdk:"current_on_call_name"`
-	NextHandoffAt       types.String `tfsdk:"next_handoff_at"`
+	ID            types.String `tfsdk:"id"`
+	Name          types.String `tfsdk:"name"`
+	Color         types.String `tfsdk:"color"`
+	Timezone      types.String `tfsdk:"timezone"`
+	Rotations     types.List   `tfsdk:"rotations"`
+	ICSURL        types.String `tfsdk:"ics_url"`
+	CreatedAt     types.String `tfsdk:"created_at"`
+	RespondersNow types.List   `tfsdk:"responders_now"`
+	NextChangeAt  types.String `tfsdk:"next_change_at"`
 }
+
+var responderObjectType = types.ObjectType{AttrTypes: map[string]attr.Type{
+	"user_id":  types.StringType,
+	"name":     types.StringType,
+	"pageable": types.BoolType,
+}}
 
 func (d *scheduleDataSource) Metadata(_ context.Context, req datasource.MetadataRequest, resp *datasource.MetadataResponse) {
 	resp.TypeName = req.ProviderTypeName + "_on_call_schedule"
 }
 
 func (d *scheduleDataSource) Schema(_ context.Context, _ datasource.SchemaRequest, resp *datasource.SchemaResponse) {
-	computed := func(desc string) schema.StringAttribute {
-		return schema.StringAttribute{Computed: true, MarkdownDescription: desc}
+	computedString := func(description string) schema.StringAttribute {
+		return schema.StringAttribute{Computed: true, MarkdownDescription: description}
+	}
+	// The attributes of a rotation, all read.
+	readOnlyRotation := map[string]schema.Attribute{
+		"id":   computedString("Rotation ID."),
+		"name": computedString("Name of the rotation, unique in the schedule."),
+		"source": computedString("`cadence` (participants take turns) or `calendar` (the members the calendar " +
+			"events of its feed name). A calendar rotation's cadence fields, participants and active windows are null."),
+		"start":         computedString("First hand-off (RFC 3339), written in the schedule's `timezone`."),
+		"rotation_type": computedString("`daily`, `weekly` or `custom`."),
+		"weekdays": schema.SetAttribute{
+			Computed:            true,
+			ElementType:         types.StringType,
+			MarkdownDescription: "Hand-off days (`MO`…`SU`, UTC weekdays) of a `weekly` rotation; null for other rotation types.",
+		},
+		"shift_minutes": schema.Int64Attribute{
+			Computed:            true,
+			MarkdownDescription: "Shift length in minutes (`1440` for `daily`); null for a `weekly` rotation.",
+		},
+		"participants": schema.ListNestedAttribute{
+			Computed:            true,
+			MarkdownDescription: "Ordered rotation of users and teams.",
+			NestedObject: schema.NestedAttributeObject{Attributes: map[string]schema.Attribute{
+				"type": computedString("`user` or `team`."),
+				"id":   computedString("User ID (a pending invitation's membership ID), or team ID."),
+				"name": computedString("Display name of the member, the invited address or the team."),
+			}},
+		},
+		"active_windows": schema.ListNestedAttribute{
+			Computed:            true,
+			MarkdownDescription: "When the rotation is on call, in the schedule's `timezone`; null: around the clock.",
+			NestedObject: schema.NestedAttributeObject{Attributes: map[string]schema.Attribute{
+				"days": schema.SetAttribute{
+					Computed:            true,
+					ElementType:         types.StringType,
+					MarkdownDescription: "Local days (`MO`…`SU`) the window opens on.",
+				},
+				"from": computedString("Opening time, `HH:MM`."),
+				"to":   computedString("Closing time, `HH:MM`; at or before `from`, on the next day."),
+			}},
+		},
+		"handoff_time": computedString("Time of day of the hand-offs (`HH:MM`) in `timezone`."),
+		"calendar": schema.SingleNestedAttribute{
+			Computed: true,
+			MarkdownDescription: "The iCal feed of a calendar rotation, never its address (a secret); null for a " +
+				"cadence rotation.",
+			Attributes: map[string]schema.Attribute{
+				"url_host": computedString("Host of the feed's address."),
+				"match_mode": computedString("How a calendar event names the person on call: `" + MatchEmail +
+					"` or `" + MatchName + "`."),
+				"last_synced_at": computedString("When a sync last stored the calendar's shifts (RFC 3339, UTC); " +
+					"null until the first one succeeds."),
+				"last_error": computedString("Why the last sync failed (the shifts stored before still page); " +
+					"null after a success."),
+			},
+		},
 	}
 	resp.Schema = schema.Schema{
-		MarkdownDescription: "Reads an on-call schedule by `id` or by exact `name`, including who is on call at read " +
-			"time. Set exactly one of `id` and `name`; reading by a name that several schedules share is an error.",
+		MarkdownDescription: "Reads an on-call schedule by `id` or by exact `name`: its rotations, and who it pages at " +
+			"read time. Set exactly one of `id` and `name`; reading by a name that several schedules share is an error.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
 				Optional:            true,
@@ -73,41 +128,36 @@ func (d *scheduleDataSource) Schema(_ context.Context, _ datasource.SchemaReques
 				MarkdownDescription: "Exact, case-sensitive schedule name. Exactly one of `id` and `name` must be set.",
 				Validators:          []validator.String{stringvalidator.LengthAtLeast(1)},
 			},
-			"color":         computed("Color of the schedule in the web UI."),
-			"timezone":      computed("IANA time zone of the schedule."),
-			"start":         computed("First hand-off (RFC 3339), written in the schedule's `timezone`."),
-			"rotation_type": computed("`daily`, `weekly` or `custom`."),
-			"weekdays": schema.SetAttribute{
+			"color":    computedString("Color of the schedule in the web UI."),
+			"timezone": computedString("IANA time zone of the schedule."),
+			"rotations": schema.ListNestedAttribute{
 				Computed:            true,
-				ElementType:         types.StringType,
-				MarkdownDescription: "Hand-off days (`MO`…`SU`) of a `weekly` rotation; null for other rotation types.",
+				MarkdownDescription: "The schedule's rotations, on call together, in order.",
+				NestedObject:        schema.NestedAttributeObject{Attributes: readOnlyRotation},
 			},
-			"shift_minutes": schema.Int64Attribute{
-				Computed:            true,
-				MarkdownDescription: "Shift length in minutes (`1440` for `daily`); null for a `weekly` rotation.",
-			},
-			"participants": schema.ListAttribute{
-				Computed:            true,
-				ElementType:         types.StringType,
-				MarkdownDescription: "Ordered rotation of user IDs.",
-			},
-			"participant_names": schema.ListAttribute{
-				Computed:            true,
-				ElementType:         types.StringType,
-				MarkdownDescription: "Display names of `participants`, in the same order.",
-			},
-			"handoff_time": computed("Time of day of the hand-offs (`HH:MM`) in `timezone`."),
 			"ics_url": schema.StringAttribute{
 				Computed:  true,
 				Sensitive: true,
 				MarkdownDescription: "Private iCalendar feed of the schedule's shifts. **Secret:** anyone with the URL " +
 					"can read participant names and upcoming shifts.",
 			},
-			"created_at": computed("Creation timestamp (RFC 3339)."),
-			"current_on_call_user_id": computed("User ID of the participant on call when the data source was read " +
-				"(the nominal rotation, before vacation skips). Changes with every hand-off."),
-			"current_on_call_name": computed("Display name of the participant on call when the data source was read."),
-			"next_handoff_at":      computed("Next hand-off (RFC 3339, UTC) after the read; null when the schedule has no participants."),
+			"created_at": computedString("Creation timestamp (RFC 3339)."),
+			"responders_now": schema.ListNestedAttribute{
+				Computed: true,
+				MarkdownDescription: "Who is on call when the data source is read: the people of every rotation " +
+					"active then, each once, vacations applied. A step paging the schedule reaches those whose `pageable` " +
+					"is true. Changes with every hand-off.",
+				NestedObject: schema.NestedAttributeObject{Attributes: map[string]schema.Attribute{
+					"user_id": computedString("User ID (a pending invitation's membership ID)."),
+					"name":    computedString("Display name."),
+					"pageable": schema.BoolAttribute{
+						Computed:            true,
+						MarkdownDescription: "False for a pending invitation, which has no account: nobody is paged.",
+					},
+				}},
+			},
+			"next_change_at": computedString("When the people on call next change after the read (RFC 3339, UTC); " +
+				"null when nothing changes within a month."),
 		},
 	}
 }
@@ -153,9 +203,7 @@ func (d *scheduleDataSource) Read(ctx context.Context, req datasource.ReadReques
 		return
 	}
 	// A configured id keeps its spelling (UUIDs are case-insensitive).
-	if !cfg.ID.IsNull() && strings.EqualFold(cfg.ID.ValueString(), s.ID) {
-		state.ID = cfg.ID
-	}
+	state.ID = framework.KeepPriorCase(cfg.ID, types.StringValue(s.ID))
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
 }
 
@@ -188,33 +236,27 @@ func (d *scheduleDataSource) findIDByName(ctx context.Context, name string, diag
 }
 
 func scheduleDataState(ctx context.Context, s *Schedule, diags *diag.Diagnostics) scheduleDataModel {
-	start, err := startFromAPI(types.StringNull(), s.AnchorDate, s.Timezone)
-	if err != nil {
-		diags.AddError("Unexpected API response", err.Error())
-		return scheduleDataModel{}
+	responders := make([]attr.Value, 0, len(s.RespondersNow))
+	for _, r := range s.RespondersNow {
+		obj, d := types.ObjectValue(responderObjectType.AttrTypes, map[string]attr.Value{
+			"user_id":  types.StringValue(r.UserID),
+			"name":     types.StringValue(r.Name),
+			"pageable": types.BoolValue(r.Pageable),
+		})
+		diags.Append(d...)
+		responders = append(responders, obj)
 	}
-	ids, names := participantColumns(ctx, types.ListNull(types.StringType), s.Participants, diags)
-	out := scheduleDataModel{
-		ID:                  types.StringValue(s.ID),
-		Name:                types.StringValue(s.Name),
-		Color:               types.StringValue(s.Color),
-		Timezone:            types.StringValue(s.Timezone),
-		Start:               start,
-		RotationType:        types.StringValue(s.RotationType),
-		Weekdays:            weekdaysValue(s.ByDays),
-		ShiftMinutes:        framework.Int64Ptr(s.ShiftMinutes),
-		Participants:        ids,
-		ParticipantNames:    names,
-		HandoffTime:         types.StringValue(s.HandoffTime),
-		ICSURL:              types.StringValue(s.ICSURL),
-		CreatedAt:           types.StringValue(s.CreatedAt),
-		CurrentOnCallUserID: types.StringNull(),
-		CurrentOnCallName:   types.StringNull(),
-		NextHandoffAt:       framework.StringPtr(s.NextHandoffAt),
+	respondersNow, d := types.ListValue(responderObjectType, responders)
+	diags.Append(d...)
+	return scheduleDataModel{
+		ID:            types.StringValue(s.ID),
+		Name:          types.StringValue(s.Name),
+		Color:         types.StringValue(s.Color),
+		Timezone:      types.StringValue(s.Timezone),
+		Rotations:     rotationsState(ctx, s.Rotations, nil, s.Timezone, dataRotations, diags),
+		ICSURL:        types.StringValue(s.ICSURL),
+		CreatedAt:     types.StringValue(s.CreatedAt),
+		RespondersNow: respondersNow,
+		NextChangeAt:  framework.StringPtr(s.NextChangeAt),
 	}
-	if s.CurrentOnCall != nil {
-		out.CurrentOnCallUserID = framework.StringPtr(s.CurrentOnCall.UserID)
-		out.CurrentOnCallName = framework.StringPtr(s.CurrentOnCall.Name)
-	}
-	return out
 }

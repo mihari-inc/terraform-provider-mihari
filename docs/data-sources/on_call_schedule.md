@@ -3,12 +3,12 @@
 page_title: "mihari_on_call_schedule Data Source - Mihari"
 subcategory: ""
 description: |-
-  Reads an on-call schedule by id or by exact name, including who is on call at read time. Set exactly one of id and name; reading by a name that several schedules share is an error.
+  Reads an on-call schedule by id or by exact name: its rotations, and who it pages at read time. Set exactly one of id and name; reading by a name that several schedules share is an error.
 ---
 
 # mihari_on_call_schedule (Data Source)
 
-Reads an on-call schedule by `id` or by exact `name`, including who is on call at read time. Set exactly one of `id` and `name`; reading by a name that several schedules share is an error.
+Reads an on-call schedule by `id` or by exact `name`: its rotations, and who it pages at read time. Set exactly one of `id` and `name`; reading by a name that several schedules share is an error.
 
 ## Example Usage
 
@@ -30,11 +30,10 @@ output "primary_schedule_id" {
 }
 
 output "primary_on_call_now" {
-  description = "Who held the pager when Terraform read the schedule, and until when."
+  description = "Who the schedule paged when Terraform read it, and until when."
   value = {
-    user_id = data.mihari_on_call_schedule.primary.current_on_call_user_id
-    name    = data.mihari_on_call_schedule.primary.current_on_call_name
-    until   = data.mihari_on_call_schedule.primary.next_handoff_at
+    people = [for r in data.mihari_on_call_schedule.primary.responders_now : r.name]
+    until  = data.mihari_on_call_schedule.primary.next_change_at
   }
 }
 ```
@@ -51,15 +50,65 @@ output "primary_on_call_now" {
 
 - `color` (String) Color of the schedule in the web UI.
 - `created_at` (String) Creation timestamp (RFC 3339).
-- `current_on_call_name` (String) Display name of the participant on call when the data source was read.
-- `current_on_call_user_id` (String) User ID of the participant on call when the data source was read (the nominal rotation, before vacation skips). Changes with every hand-off.
-- `handoff_time` (String) Time of day of the hand-offs (`HH:MM`) in `timezone`.
 - `ics_url` (String, Sensitive) Private iCalendar feed of the schedule's shifts. **Secret:** anyone with the URL can read participant names and upcoming shifts.
-- `next_handoff_at` (String) Next hand-off (RFC 3339, UTC) after the read; null when the schedule has no participants.
-- `participant_names` (List of String) Display names of `participants`, in the same order.
-- `participants` (List of String) Ordered rotation of user IDs.
+- `next_change_at` (String) When the people on call next change after the read (RFC 3339, UTC); null when nothing changes within a month.
+- `responders_now` (Attributes List) Who is on call when the data source is read: the people of every rotation active then, each once, vacations applied. A step paging the schedule reaches those whose `pageable` is true. Changes with every hand-off. (see [below for nested schema](#nestedatt--responders_now))
+- `rotations` (Attributes List) The schedule's rotations, on call together, in order. (see [below for nested schema](#nestedatt--rotations))
+- `timezone` (String) IANA time zone of the schedule.
+
+<a id="nestedatt--responders_now"></a>
+### Nested Schema for `responders_now`
+
+Read-Only:
+
+- `name` (String) Display name.
+- `pageable` (Boolean) False for a pending invitation, which has no account: nobody is paged.
+- `user_id` (String) User ID (a pending invitation's membership ID).
+
+
+<a id="nestedatt--rotations"></a>
+### Nested Schema for `rotations`
+
+Read-Only:
+
+- `active_windows` (Attributes List) When the rotation is on call, in the schedule's `timezone`; null: around the clock. (see [below for nested schema](#nestedatt--rotations--active_windows))
+- `calendar` (Attributes) The iCal feed of a calendar rotation, never its address (a secret); null for a cadence rotation. (see [below for nested schema](#nestedatt--rotations--calendar))
+- `handoff_time` (String) Time of day of the hand-offs (`HH:MM`) in `timezone`.
+- `id` (String) Rotation ID.
+- `name` (String) Name of the rotation, unique in the schedule.
+- `participants` (Attributes List) Ordered rotation of users and teams. (see [below for nested schema](#nestedatt--rotations--participants))
 - `rotation_type` (String) `daily`, `weekly` or `custom`.
 - `shift_minutes` (Number) Shift length in minutes (`1440` for `daily`); null for a `weekly` rotation.
+- `source` (String) `cadence` (participants take turns) or `calendar` (the members the calendar events of its feed name). A calendar rotation's cadence fields, participants and active windows are null.
 - `start` (String) First hand-off (RFC 3339), written in the schedule's `timezone`.
-- `timezone` (String) IANA time zone of the schedule.
-- `weekdays` (Set of String) Hand-off days (`MO`…`SU`) of a `weekly` rotation; null for other rotation types.
+- `weekdays` (Set of String) Hand-off days (`MO`…`SU`, UTC weekdays) of a `weekly` rotation; null for other rotation types.
+
+<a id="nestedatt--rotations--active_windows"></a>
+### Nested Schema for `rotations.active_windows`
+
+Read-Only:
+
+- `days` (Set of String) Local days (`MO`…`SU`) the window opens on.
+- `from` (String) Opening time, `HH:MM`.
+- `to` (String) Closing time, `HH:MM`; at or before `from`, on the next day.
+
+
+<a id="nestedatt--rotations--calendar"></a>
+### Nested Schema for `rotations.calendar`
+
+Read-Only:
+
+- `last_error` (String) Why the last sync failed (the shifts stored before still page); null after a success.
+- `last_synced_at` (String) When a sync last stored the calendar's shifts (RFC 3339, UTC); null until the first one succeeds.
+- `match_mode` (String) How a calendar event names the person on call: `email_in_title_or_attendees` or `name_in_title`.
+- `url_host` (String) Host of the feed's address.
+
+
+<a id="nestedatt--rotations--participants"></a>
+### Nested Schema for `rotations.participants`
+
+Read-Only:
+
+- `id` (String) User ID (a pending invitation's membership ID), or team ID.
+- `name` (String) Display name of the member, the invited address or the team.
+- `type` (String) `user` or `team`.

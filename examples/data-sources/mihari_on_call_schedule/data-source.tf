@@ -15,10 +15,9 @@ output "primary_schedule_id" {
 }
 
 output "primary_on_call_now" {
-  description = "Who held the pager when Terraform read the schedule, and until when."
+  description = "Who the schedule paged when Terraform read it, and until when."
   value = {
-    user_id = data.mihari_on_call_schedule.primary.current_on_call_user_id
-    name    = data.mihari_on_call_schedule.primary.current_on_call_name
-    until   = data.mihari_on_call_schedule.primary.next_handoff_at
+    people = [for r in data.mihari_on_call_schedule.primary.responders_now : r.name]
+    until  = data.mihari_on_call_schedule.primary.next_change_at
   }
 }

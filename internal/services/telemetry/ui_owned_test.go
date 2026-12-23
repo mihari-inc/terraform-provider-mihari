@@ -26,7 +26,7 @@ func TestTelemetrySource_uiEditBetweenPlanAndApply(t *testing.T) {
 	env.Test(resource.TestCase{
 		CheckDestroy: checkDestroyed(env, "mihari_telemetry_source", sourcesPath),
 		Steps: []resource.TestStep{
-			{Config: sourceConfig(name, ""), Check: captureID(sourceAddr, &id)},
+			{Config: sourceConfig(name, ""), Check: acctest.CaptureID(sourceAddr, &id)},
 			{
 				Config: sourceConfig(name+"-v2", ""),
 				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
@@ -57,7 +57,7 @@ func TestErrorApplication_uiEditBetweenPlanAndApply(t *testing.T) {
 	env.Test(resource.TestCase{
 		CheckDestroy: checkDestroyed(env, "mihari_error_application", appsPath),
 		Steps: []resource.TestStep{
-			{Config: appConfig(name, "node", ""), Check: captureID(appAddr, &id)},
+			{Config: appConfig(name, "node", ""), Check: acctest.CaptureID(appAddr, &id)},
 			{
 				Config: appConfig(name+"-v2", "node", ""),
 				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{

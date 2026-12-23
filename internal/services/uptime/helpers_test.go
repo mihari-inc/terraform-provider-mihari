@@ -72,18 +72,6 @@ func (r *fakeRefs) deletePolicy(id string) {
 	r.env.Fake.Do(func() { delete(r.policies, id) })
 }
 
-// captureID stores the ID of addr after a step, for out-of-band changes.
-func captureID(addr string, dst *string) resource.TestCheckFunc {
-	return func(s *terraform.State) error {
-		rs, ok := s.RootModule().Resources[addr]
-		if !ok {
-			return fmt.Errorf("%s is not in the state", addr)
-		}
-		*dst = rs.Primary.ID
-		return nil
-	}
-}
-
 // mustDo runs an out-of-band API call in a PreConfig hook.
 func mustDo(t *testing.T, what string, fn func(ctx context.Context) error) func() {
 	return func() {

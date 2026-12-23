@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"testing"
 
+	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
@@ -13,55 +14,90 @@ import (
 	"github.com/mihari-inc/terraform-provider-mihari/internal/framework"
 )
 
-func plannedSchedule(rotation string) scheduleModel {
+func participants(t *testing.T, ps ...participantModel) types.List {
+	t.Helper()
+	list, diags := types.ListValueFrom(context.Background(), participantObjectType, ps)
+	if diags.HasError() {
+		t.Fatal(diags)
+	}
+	return list
+}
+
+func user(id string) participantModel {
+	return participantModel{Type: types.StringValue(ParticipantUser), ID: types.StringValue(id), Name: types.StringUnknown()}
+}
+
+func plannedRotation(t *testing.T, name, rotation string) rotationModel {
+	return rotationModel{
+		ID:            types.StringUnknown(),
+		Name:          types.StringValue(name),
+		Source:        types.StringValue(SourceCadence),
+		Start:         types.StringValue("2026-01-05T09:00:00+01:00"),
+		RotationType:  types.StringValue(rotation),
+		Weekdays:      types.SetNull(types.StringType),
+		ShiftMinutes:  types.Int64Unknown(),
+		Participants:  participants(t, user("u1"), user("u2"), user("u1")),
+		ActiveWindows: types.ListNull(windowObjectType),
+		HandoffTime:   types.StringUnknown(),
+		Calendar:      types.ObjectNull(calendarObjectType.AttrTypes),
+	}
+}
+
+func plannedSchedule(t *testing.T, rotations ...rotationModel) scheduleModel {
+	t.Helper()
+	list, diags := types.ListValueFrom(context.Background(), resourceRotations.objectType, rotations)
+	if diags.HasError() {
+		t.Fatal(diags)
+	}
 	return scheduleModel{
-		Name:         types.StringValue("Payments"),
-		Color:        types.StringValue("aqua"),
-		Timezone:     types.StringValue("Europe/Paris"),
-		Start:        types.StringValue("2026-01-05T09:00:00+01:00"),
-		RotationType: types.StringValue(rotation),
-		Weekdays:     types.SetNull(types.StringType),
-		ShiftMinutes: types.Int64Unknown(),
-		Participants: framework.StringList([]string{"u1", "u2", "u1"}),
+		Name:      types.StringValue("Payments"),
+		Color:     types.StringValue("aqua"),
+		Timezone:  types.StringValue("Europe/Paris"),
+		Rotations: list,
 	}
 }
 
 func TestBuildScheduleRequestIsExplicitPerCadence(t *testing.T) {
-	weekly := plannedSchedule(RotationWeekly)
+	weekly := plannedRotation(t, "Weekly", RotationWeekly)
 	weekly.Weekdays = framework.StringSet([]string{"TH", "MO"})
 	weekly.ShiftMinutes = types.Int64Null()
+	window, diags := types.ObjectValueFrom(context.Background(), windowObjectType.AttrTypes, windowModel{
+		Days: framework.StringSet([]string{"FR", "MO"}), From: types.StringValue("09:00"), To: types.StringValue("18:00"),
+	})
+	if diags.HasError() {
+		t.Fatal(diags)
+	}
+	weekly.ActiveWindows = types.ListValueMust(windowObjectType, []attr.Value{window})
 
-	daily := plannedSchedule(RotationDaily)
+	daily := plannedRotation(t, "Daily", RotationDaily)
 	daily.ShiftMinutes = types.Int64Value(DailyShiftMinutes)
+	daily.Participants = participants(t, participantModel{
+		Type: types.StringValue(ParticipantTeam), ID: types.StringValue("t1"), Name: types.StringUnknown(),
+	})
 
-	custom := plannedSchedule(RotationCustom)
+	custom := plannedRotation(t, "Custom", RotationCustom)
 	custom.ShiftMinutes = types.Int64Value(720)
 
-	common := `"name":"Payments","color":"aqua","timezone":"Europe/Paris","anchorDate":"2026-01-05T08:00:00.000Z",`
-	people := `"participants":[{"userId":"u1"},{"userId":"u2"},{"userId":"u1"}]`
-	cases := map[string]struct {
-		model scheduleModel
-		want  string
-	}{
-		"weekly": {weekly, `{` + common + `"rotationType":"weekly","byDays":["MO","TH"],"shiftMinutes":null,` + people + `}`},
-		"daily":  {daily, `{` + common + `"rotationType":"daily","byDays":[],"shiftMinutes":1440,` + people + `}`},
-		"custom": {custom, `{` + common + `"rotationType":"custom","byDays":[],"shiftMinutes":720,` + people + `}`},
+	planned := plannedSchedule(t, weekly, daily, custom)
+	body := buildScheduleRequest(context.Background(), planned, planned, nil, &diags)
+	if diags.HasError() {
+		t.Fatal(diags)
 	}
-	for name, tc := range cases {
-		t.Run(name, func(t *testing.T) {
-			var diags diag.Diagnostics
-			body := buildScheduleRequest(context.Background(), tc.model, &diags)
-			if diags.HasError() {
-				t.Fatal(diags)
-			}
-			raw, err := json.Marshal(body)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if string(raw) != tc.want {
-				t.Errorf("body\n got %s\nwant %s", raw, tc.want)
-			}
-		})
+	raw, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	anchor := `"anchorDate":"2026-01-05T08:00:00.000Z"`
+	people := `"participants":[{"type":"user","id":"u1"},{"type":"user","id":"u2"},{"type":"user","id":"u1"}]`
+	want := `{"name":"Payments","color":"aqua","timezone":"Europe/Paris","rotations":[` +
+		`{"name":"Weekly","source":"cadence","rotationType":"weekly",` + anchor + `,"byDays":["MO","TH"],"shiftMinutes":null,` + people +
+		`,"activeWindows":[{"days":["MO","FR"],"from":"09:00","to":"18:00"}]},` +
+		`{"name":"Daily","source":"cadence","rotationType":"daily",` + anchor + `,"byDays":[],"shiftMinutes":1440,` +
+		`"participants":[{"type":"team","id":"t1"}],"activeWindows":[]},` +
+		`{"name":"Custom","source":"cadence","rotationType":"custom",` + anchor + `,"byDays":[],"shiftMinutes":720,` + people +
+		`,"activeWindows":[]}]}`
+	if string(raw) != want {
+		t.Errorf("body\n got %s\nwant %s", raw, want)
 	}
 }
 
@@ -96,14 +132,23 @@ func TestStartFromAPI(t *testing.T) {
 func TestScheduleStateKeepsSemanticSpellings(t *testing.T) {
 	ms := int64(720)
 	s := &Schedule{
-		ID: "id", Name: "Payments", Color: "aqua", Timezone: "Europe/Paris", RotationType: RotationCustom,
-		ByDays: []string{}, ShiftMinutes: &ms, AnchorDate: "2026-01-05T08:00:00.000Z", HandoffTime: "09:00",
-		Participants: []Participant{{UserID: "aaaa-bb", Name: "Ana"}, {UserID: "cccc", Name: "Bob"}},
-		ICSURL:       "https://x/on-call/ical/t", CreatedAt: "2026-10-02T09:00:00.000Z",
+		ID: "id", Name: "Payments", Color: "aqua", Timezone: "Europe/Paris",
+		Rotations: []Rotation{
+			{ID: "r-new", Name: "Nights", RotationType: RotationDaily, ByDays: []string{}, ShiftMinutes: &ms,
+				AnchorDate: "2026-01-05T08:00:00.000Z", HandoffTime: "09:00", Participants: []Participant{}},
+			{ID: "r1", Name: "Days", RotationType: RotationCustom, ByDays: []string{}, ShiftMinutes: &ms,
+				AnchorDate: "2026-01-05T08:00:00.000Z", HandoffTime: "09:00",
+				Participants:  []Participant{{Type: ParticipantUser, ID: "aaaa-bb", Name: "Ana"}, {Type: ParticipantUser, ID: "cccc", Name: "Bob"}},
+				ActiveWindows: []ActiveWindow{{Days: []string{"MO"}, From: "09:00", To: "18:00"}}},
+		},
+		ICSURL: "https://x/on-call/ical/t", CreatedAt: "2026-10-02T09:00:00.000Z",
 	}
-	prior := plannedSchedule(RotationCustom)
+	// The prior rotation is matched by name, not by position.
+	days := plannedRotation(t, "days", RotationCustom)
+	days.Start = types.StringValue("2026-01-05T08:00:00Z")
+	days.Participants = participants(t, user("AAAA-BB"), user("dddd"))
+	prior := plannedSchedule(t, days)
 	prior.Timezone = types.StringValue("europe/paris")
-	prior.Participants = framework.StringList([]string{"AAAA-BB", "dddd"})
 
 	var diags diag.Diagnostics
 	got := scheduleState(context.Background(), s, prior, &diags)
@@ -113,28 +158,31 @@ func TestScheduleStateKeepsSemanticSpellings(t *testing.T) {
 	if got.Timezone.ValueString() != "europe/paris" {
 		t.Errorf("timezone = %s", got.Timezone)
 	}
-	if got.Start.ValueString() != "2026-01-05T09:00:00+01:00" {
-		t.Errorf("start = %s", got.Start)
+	rotations, d := rotationsOf(context.Background(), got.Rotations)
+	if d.HasError() || len(rotations) != 2 {
+		t.Fatalf("rotations = %s %v", got.Rotations, d)
 	}
-	if want := framework.StringList([]string{"AAAA-BB", "cccc"}); !got.Participants.Equal(want) {
-		t.Errorf("participants = %s", got.Participants)
+	// A rotation without a prior one renders its start in the schedule's zone.
+	if rotations[0].Start.ValueString() != "2026-01-05T09:00:00+01:00" || !rotations[0].ActiveWindows.IsNull() {
+		t.Errorf("new rotation = %+v", rotations[0])
 	}
-	if want := framework.StringList([]string{"Ana", "Bob"}); !got.ParticipantNames.Equal(want) {
-		t.Errorf("participant_names = %s", got.ParticipantNames)
+	r := rotations[1]
+	if r.ID.ValueString() != "r1" || r.Start.ValueString() != "2026-01-05T08:00:00Z" {
+		t.Errorf("rotation = %+v", r)
 	}
-	if !got.Weekdays.IsNull() || got.ShiftMinutes.ValueInt64() != 720 {
-		t.Errorf("cadence = %s %s", got.Weekdays, got.ShiftMinutes)
+	ps, d := objectsAs[participantModel](context.Background(), r.Participants, path.Empty())
+	if d.HasError() || len(ps) != 2 {
+		t.Fatalf("participants = %s", r.Participants)
+	}
+	if ps[0].ID.ValueString() != "AAAA-BB" || ps[1].ID.ValueString() != "cccc" || ps[1].Name.ValueString() != "Bob" {
+		t.Errorf("participants = %+v", ps)
+	}
+	if !r.Weekdays.IsNull() || r.ShiftMinutes.ValueInt64() != 720 || len(r.ActiveWindows.Elements()) != 1 {
+		t.Errorf("cadence = %s %s %s", r.Weekdays, r.ShiftMinutes, r.ActiveWindows)
 	}
 }
 
-func TestSortWeekdays(t *testing.T) {
-	got := sortWeekdays([]string{"SU", "MO", "TH", "MO"})
-	if len(got) != 3 || got[0] != "MO" || got[1] != "TH" || got[2] != "SU" {
-		t.Errorf("got %v", got)
-	}
-}
-
-func TestValidators(t *testing.T) {
+func TestStartValidator(t *testing.T) {
 	start := map[string]bool{
 		"2026-01-05T09:00:00+01:00":     true,
 		"2026-01-05T08:00:00Z":          true,
@@ -152,18 +200,6 @@ func TestValidators(t *testing.T) {
 		startValidator{}.ValidateString(context.Background(), validator.StringRequest{Path: path.Root("start"), ConfigValue: types.StringValue(v)}, resp)
 		if resp.Diagnostics.HasError() == ok {
 			t.Errorf("start %q: valid=%v, diags %v", v, ok, resp.Diagnostics)
-		}
-	}
-
-	zones := map[string]bool{
-		"UTC": true, "Europe/Paris": true, "America/Argentina/Buenos_Aires": true,
-		"Mars/Olympus": false, "": false, "Local": false, " UTC": false,
-	}
-	for v, ok := range zones {
-		resp := &validator.StringResponse{}
-		timezoneValidator{}.ValidateString(context.Background(), validator.StringRequest{Path: path.Root("timezone"), ConfigValue: types.StringValue(v)}, resp)
-		if resp.Diagnostics.HasError() == ok {
-			t.Errorf("timezone %q: valid=%v, diags %v", v, ok, resp.Diagnostics)
 		}
 	}
 }

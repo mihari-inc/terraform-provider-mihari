@@ -89,18 +89,3 @@ func TestConfigForSendsOnlyTheTypeKey(t *testing.T) {
 		t.Fatalf("config = %+v", cfg)
 	}
 }
-
-func TestHTTPSURLProblem(t *testing.T) {
-	ok := []string{"https://hooks.slack.com/services/T/B/x", "HTTPS://example.com", "https://8.8.8.8:8443/x?y=1"}
-	for _, v := range ok {
-		if p := httpsURLProblem(v); p != "" {
-			t.Errorf("%q rejected: %s", v, p)
-		}
-	}
-	bad := []string{"http://example.com", "ftp://example.com", "https://", "https://u:p@example.com", " https://example.com", "https://exa mple.com", "example.com/x", "%zz"}
-	for _, v := range bad {
-		if p := httpsURLProblem(v); p == "" {
-			t.Errorf("%q accepted", v)
-		}
-	}
-}

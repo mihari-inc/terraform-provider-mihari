@@ -3,6 +3,7 @@ package framework
 import (
 	"context"
 	"sort"
+	"strings"
 
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
@@ -20,6 +21,11 @@ import (
 //   - Nullable* for plain Optional attributes backed by a nullable column: a
 //               null value is SENT as JSON null so clearing the attribute in
 //               the configuration clears it server-side (PATCH semantics).
+
+// Known reports whether value is set: neither null nor unknown.
+func Known(value attr.Value) bool {
+	return !value.IsNull() && !value.IsUnknown()
+}
 
 // OptString omits null/unknown, sends a value otherwise.
 func OptString(v types.String) client.Opt[string] {
@@ -110,6 +116,28 @@ func StringPtr(p *string) types.String {
 		return types.StringNull()
 	}
 	return types.StringValue(*p)
+}
+
+// KeepPriorSpelling keeps the configured spelling of a value the API
+// normalizes (its case, its spacing, a URL's default port): prior, the plan
+// or the prior state, when same(prior, api) says the API stored that value;
+// the API's value otherwise. A null API value stays null, whatever prior
+// holds.
+func KeepPriorSpelling(prior, api types.String, same func(prior, api string) bool) types.String {
+	if !Known(api) {
+		return api
+	}
+	if Known(prior) && same(prior.ValueString(), api.ValueString()) {
+		return prior
+	}
+	return api
+}
+
+// KeepPriorCase is KeepPriorSpelling for a value the API compares ignoring
+// case (an id, an IANA zone): the configured spelling stays when the API
+// answers it in another case.
+func KeepPriorCase(prior, api types.String) types.String {
+	return KeepPriorSpelling(prior, api, strings.EqualFold)
 }
 
 // Int64Ptr maps a nullable API integer.

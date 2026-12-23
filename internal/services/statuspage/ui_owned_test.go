@@ -29,7 +29,7 @@ func TestStatusPageComponentResource_uiEditBetweenPlanAndApply(t *testing.T) {
 		Steps: []resource.TestStep{
 			{
 				Config: componentConfig(name, slug, `  name = "API"`),
-				Check:  resource.ComposeTestCheckFunc(captureID(pageRes, &pageID), captureID(componentRes, &componentID)),
+				Check:  resource.ComposeTestCheckFunc(acctest.CaptureID(pageRes, &pageID), acctest.CaptureID(componentRes, &componentID)),
 			},
 			{
 				Config: componentConfig(name, slug, `  name = "API v2"`),
@@ -70,7 +70,7 @@ func TestStatusPageSectionResource_uiEditBetweenPlanAndApply(t *testing.T) {
 		Steps: []resource.TestStep{
 			{
 				Config: sectionsConfig(name, slug, `  title = "Core"`, `  title = "Edge"`),
-				Check:  resource.ComposeTestCheckFunc(captureID(pageRes, &pageID), captureID(sectionA, &sectionID)),
+				Check:  resource.ComposeTestCheckFunc(acctest.CaptureID(pageRes, &pageID), acctest.CaptureID(sectionA, &sectionID)),
 			},
 			{
 				Config: sectionsConfig(name, slug, `  title = "Core services"`, `  title = "Edge"`),
@@ -106,7 +106,7 @@ func TestStatusPageResource_translationsEditedBetweenPlanAndApply(t *testing.T) 
 	env.Test(resource.TestCase{
 		CheckDestroy: checkDestroyed(env),
 		Steps: []resource.TestStep{
-			{Config: pageConfig(name, slug, ""), Check: captureID(pageRes, &pageID)},
+			{Config: pageConfig(name, slug, ""), Check: acctest.CaptureID(pageRes, &pageID)},
 			{
 				Config: pageConfig(name+" renamed", slug, ""),
 				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{

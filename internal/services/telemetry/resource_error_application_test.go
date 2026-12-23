@@ -142,7 +142,7 @@ func TestErrorApplication_outOfBandDelete(t *testing.T) {
 		Steps: []resource.TestStep{
 			{
 				Config: appConfig(name, "browser", ""),
-				Check:  captureID(appAddr, &id),
+				Check:  acctest.CaptureID(appAddr, &id),
 			},
 			{
 				PreConfig: deleteOutOfBand(t, env, appsPath, &id),
@@ -174,7 +174,7 @@ resource "mihari_telemetry_source" "src" {
 		Steps: []resource.TestStep{
 			{
 				Config: cfg,
-				Check:  captureID("mihari_telemetry_source.src", &sourceID),
+				Check:  acctest.CaptureID("mihari_telemetry_source.src", &sourceID),
 			},
 			{
 				// A telemetry source ID on the application route is a 404.

@@ -12,6 +12,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-testing/tfjsonpath"
 
 	"github.com/mihari-inc/terraform-provider-mihari/internal/acctest"
+	"github.com/mihari-inc/terraform-provider-mihari/internal/services/oncall"
 )
 
 // expectError compiles pattern with every space matching any whitespace run:
@@ -24,13 +25,16 @@ func TestOnCallScheduleDataSource(t *testing.T) {
 	env := acctest.New(t, domain())
 	name := acctest.RandomName("oncall")
 	config := schedule(env, `
-  name          = "`+name+`"
-  color         = "green"
-  timezone      = "Europe/Paris"
-  start         = "2026-01-05T09:00:00+01:00"
-  rotation_type = "weekly"
-  weekdays      = ["MO", "TH"]
-  participants  = [data.mihari_member.me.user_id]`) + `
+  name     = "`+name+`"
+  color    = "green"
+  timezone = "Europe/Paris"
+  rotations = [{
+    name          = "Weekdays"
+    start         = "2026-01-05T09:00:00+01:00"
+    rotation_type = "weekly"
+    weekdays      = ["MO", "TH"]
+    participants  = [`+me+`]
+  }]`) + `
 data "mihari_on_call_schedule" "by_id" {
   id = mihari_on_call_schedule.test.id
 }
@@ -48,16 +52,20 @@ data "mihari_on_call_schedule" "by_upper_id" {
 	}
 	var checks []statecheck.StateCheck
 	for _, ds := range []string{"data.mihari_on_call_schedule.by_id", "data.mihari_on_call_schedule.by_name"} {
-		for _, attr := range []string{"id", "name", "color", "timezone", "start", "rotation_type", "weekdays",
-			"shift_minutes", "participants", "participant_names", "handoff_time", "ics_url", "created_at"} {
+		for _, attr := range []string{"id", "name", "color", "timezone", "rotations", "ics_url", "created_at"} {
 			checks = append(checks, same(ds, attr))
 		}
 		checks = append(checks,
-			// A single participant is always the one on call.
-			statecheck.CompareValuePairs(ds, tfjsonpath.New("current_on_call_user_id"),
+			// A rotation around the clock with one participant always pages them.
+			statecheck.CompareValuePairs(ds, tfjsonpath.New("responders_now").AtSliceIndex(0).AtMapKey("user_id"),
 				"data.mihari_member.me", tfjsonpath.New("user_id"), compare.ValuesSame()),
-			statecheck.ExpectKnownValue(ds, tfjsonpath.New("current_on_call_name"), knownvalue.NotNull()),
-			statecheck.ExpectKnownValue(ds, tfjsonpath.New("next_handoff_at"), knownvalue.NotNull()),
+			statecheck.ExpectKnownValue(ds, tfjsonpath.New("responders_now"), knownvalue.ListExact([]knownvalue.Check{
+				knownvalue.ObjectPartial(map[string]knownvalue.Check{
+					"name":     knownvalue.NotNull(),
+					"pageable": knownvalue.Bool(true),
+				}),
+			})),
+			statecheck.ExpectKnownValue(ds, tfjsonpath.New("next_change_at"), knownvalue.Null()),
 			statecheck.ExpectSensitiveValue(ds, tfjsonpath.New("ics_url")),
 		)
 	}
@@ -83,17 +91,23 @@ func TestOnCallScheduleDataSource_errors(t *testing.T) {
 	name := acctest.RandomName("oncall")
 	twins := members(env) + `
 resource "mihari_on_call_schedule" "a" {
-  name          = "` + name + `"
-  start         = "2026-01-05T08:00:00Z"
-  rotation_type = "daily"
-  participants  = [data.mihari_member.me.user_id]
+  name = "` + name + `"
+  rotations = [{
+    name          = "Days"
+    start         = "2026-01-05T08:00:00Z"
+    rotation_type = "daily"
+    participants  = [` + me + `]
+  }]
 }
 
 resource "mihari_on_call_schedule" "b" {
-  name          = "` + name + `"
-  start         = "2026-01-05T08:00:00Z"
-  rotation_type = "daily"
-  participants  = [data.mihari_member.me.user_id]
+  name = "` + name + `"
+  rotations = [{
+    name          = "Days"
+    start         = "2026-01-05T08:00:00Z"
+    rotation_type = "daily"
+    participants  = [` + me + `]
+  }]
 }
 `
 	env.Test(resource.TestCase{
@@ -133,5 +147,39 @@ data "mihari_on_call_schedule" "x" {
 				ExpectError: expectError(`Ambiguous on-call schedule name`),
 			},
 		},
+	})
+}
+
+// The data source reads a calendar rotation's feed: its host and last sync,
+// never its address.
+func TestOnCallScheduleDataSource_calendarRotation(t *testing.T) {
+	env := acctest.New(t, domain())
+	const dataSource = "data.mihari_on_call_schedule.test"
+	config := schedule(env, `
+  name = "`+acctest.RandomName("oncall")+`"
+  rotations = [{
+    name     = "Primary"
+    source   = "calendar"
+    calendar = { url_wo = "`+firstAddress+`", url_wo_version = 1 }
+  }]`) + `
+data "mihari_on_call_schedule" "test" {
+  id = mihari_on_call_schedule.test.id
+}
+`
+	env.Test(resource.TestCase{
+		TerraformVersionChecks: writeOnly,
+		CheckDestroy:           checkDestroyed(env),
+		Steps: []resource.TestStep{{
+			Config: config,
+			ConfigStateChecks: []statecheck.StateCheck{
+				statecheck.ExpectKnownValue(dataSource, inRotation(0, "source"), knownvalue.StringExact(oncall.SourceCalendar)),
+				statecheck.ExpectKnownValue(dataSource, inRotation(0, "start"), knownvalue.Null()),
+				statecheck.ExpectKnownValue(dataSource, inRotation(0, "participants"), knownvalue.Null()),
+				statecheck.ExpectKnownValue(dataSource, inRotation(0, "calendar"), knownvalue.ObjectPartial(map[string]knownvalue.Check{
+					"url_host":   knownvalue.StringExact("calendar.google.com"),
+					"match_mode": knownvalue.StringExact(oncall.MatchEmail),
+				})),
+			},
+		}},
 	})
 }

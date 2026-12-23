@@ -127,23 +127,6 @@ func TestTrimmedValidator(t *testing.T) {
 	}
 }
 
-func TestIDValue_keepsConfiguredCase(t *testing.T) {
-	upper := types.StringValue("AAAAAAAA-0000-4000-8000-000000000001")
-	if got := idValue(upper, "aaaaaaaa-0000-4000-8000-000000000001"); !got.Equal(upper) {
-		t.Fatalf("idValue = %v, want the configured spelling", got)
-	}
-	if got := idValue(upper, "bbbbbbbb-0000-4000-8000-000000000001"); got.ValueString() != "bbbbbbbb-0000-4000-8000-000000000001" {
-		t.Fatalf("idValue = %v, want the API value", got)
-	}
-	if got := nullableIDValue(upper, nil); !got.IsNull() {
-		t.Fatalf("nullableIDValue(nil) = %v, want null", got)
-	}
-	empty := ""
-	if got := nullableIDValue(types.StringNull(), &empty); !got.IsNull() {
-		t.Fatalf("nullableIDValue(\"\") = %v, want null", got)
-	}
-}
-
 func TestStatusPageUpgradeState_refusesV1State(t *testing.T) {
 	r := &statusPageResource{}
 	upgraders := r.UpgradeState(context.Background())

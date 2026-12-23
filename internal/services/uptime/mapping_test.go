@@ -10,6 +10,8 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
+
+	"github.com/mihari-inc/terraform-provider-mihari/internal/acctest"
 )
 
 func decodeMonitor(t *testing.T, raw string) *Monitor {
@@ -129,7 +131,7 @@ func TestExpandMonitor_optionalVsComputed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	assertJSON(t, raw, `{
+	acctest.AssertJSON(t, raw, `{
 	  "name": "API", "type": "http", "target": "https://x", "method": null, "keyword": null, "requestBody": null,
 	  "requestHeaders": [], "dnsRecordType": null, "dnsExpectedValue": null, "intervalSeconds": 120,
 	  "sslExpiryThresholdDays": null, "team": null, "tags": [], "escalationPolicyId": null, "githubRepo": null
@@ -148,7 +150,7 @@ func TestExpandHeartbeat(t *testing.T) {
 	if err != nil || diags.HasError() {
 		t.Fatal(err, diags)
 	}
-	assertJSON(t, raw, `{"name":"nightly","cron":"@daily","team":null,"region":"global","tags":[],"escalationPolicyId":null,"paused":true}`)
+	acctest.AssertJSON(t, raw, `{"name":"nightly","cron":"@daily","team":null,"region":"global","tags":[],"escalationPolicyId":null,"paused":true}`)
 }
 
 func TestCronValidator(t *testing.T) {

@@ -33,8 +33,8 @@ func TestExamples(t *testing.T) {
 				ConfigFile: config.StaticFile(sourceExample),
 				ConfigStateChecks: []statecheck.StateCheck{
 					statecheck.ExpectKnownValue("mihari_telemetry_source.api", attr("ingest_token"), knownvalue.StringRegexp(tokenRE)),
-					statecheck.ExpectKnownValue("mihari_telemetry_source.api", attr("protocols"), knownvalue.SetExact(setOf("otlp", "vector"))),
-					statecheck.ExpectKnownValue("mihari_telemetry_source.cluster_metrics", attr("protocols"), knownvalue.SetExact(setOf("otlp", "prometheus"))),
+					statecheck.ExpectKnownValue("mihari_telemetry_source.api", attr("protocols"), acctest.StringSetExact("otlp", "vector")),
+					statecheck.ExpectKnownValue("mihari_telemetry_source.cluster_metrics", attr("protocols"), acctest.StringSetExact("otlp", "prometheus")),
 					statecheck.ExpectKnownValue("mihari_telemetry_source.cluster_metrics", attr("environment"), knownvalue.StringExact("production")),
 					statecheck.ExpectSensitiveValue("mihari_telemetry_source.api", attr("ingest_token")),
 				},

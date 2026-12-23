@@ -55,7 +55,7 @@ func TestStatusPageSectionResource_lifecycle(t *testing.T) {
 					plancheck.ExpectKnownValue(sectionA, attr("collapsible"), knownvalue.Bool(true)),
 					plancheck.ExpectUnknownValue(sectionA, attr("position")),
 				}},
-				Check: resource.ComposeTestCheckFunc(captureID(pageRes, &pageID), captureID(sectionA, &idA)),
+				Check: resource.ComposeTestCheckFunc(acctest.CaptureID(pageRes, &pageID), acctest.CaptureID(sectionA, &idA)),
 				ConfigStateChecks: []statecheck.StateCheck{
 					sameA.AddStateValue(sectionA, attr("id")),
 					statecheck.ExpectKnownValue(sectionA, attr("title"), knownvalue.StringExact("Core")),
@@ -188,7 +188,7 @@ func TestStatusPageSectionResource_pageDeletedOutsideTerraform(t *testing.T) {
 	env.Test(resource.TestCase{
 		CheckDestroy: checkDestroyed(env),
 		Steps: []resource.TestStep{
-			{Config: config, Check: captureID(pageRes, &pageID)},
+			{Config: config, Check: acctest.CaptureID(pageRes, &pageID)},
 			{
 				PreConfig: outOfBand(t, func(ctx context.Context) error {
 					return statuspage.DeleteStatusPage(ctx, env.Client, pageID)

@@ -13,6 +13,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 
+	"github.com/mihari-inc/terraform-provider-mihari/internal/acctest"
 	"github.com/mihari-inc/terraform-provider-mihari/internal/client"
 )
 
@@ -72,22 +73,6 @@ func onlyCall(t *testing.T, calls []call) call {
 	return calls[0]
 }
 
-func assertJSON(t *testing.T, got, want string) {
-	t.Helper()
-	var g, w any
-	if err := json.Unmarshal([]byte(got), &g); err != nil {
-		t.Fatalf("request body %q is not JSON: %v", got, err)
-	}
-	if err := json.Unmarshal([]byte(want), &w); err != nil {
-		t.Fatalf("bad expectation %q: %v", want, err)
-	}
-	gb, _ := json.Marshal(g)
-	wb, _ := json.Marshal(w)
-	if string(gb) != string(wb) {
-		t.Fatalf("body = %s, want %s", gb, wb)
-	}
-}
-
 func TestCreateSource_sendsBodyAndDecodesToken(t *testing.T) {
 	c, calls := apiServer(t, http.StatusCreated, sourceJSON+`, "ingestToken": "mih_ingest_0123456789abcdef0123456789abcdef01234567"}`)
 	src, err := CreateSource(context.Background(), c, KindTelemetry, SourceRequest{
@@ -103,7 +88,7 @@ func TestCreateSource_sendsBodyAndDecodesToken(t *testing.T) {
 		t.Fatalf("unexpected call %+v", got)
 	}
 	// Unset Optional+Computed fields are omitted, a cleared nullable one is null.
-	assertJSON(t, got.Body, `{"name":"api","description":null,"signals":["logs","traces"]}`)
+	acctest.AssertJSON(t, []byte(got.Body), `{"name":"api","description":null,"signals":["logs","traces"]}`)
 	if src.IngestToken == nil || *src.IngestToken != "mih_ingest_0123456789abcdef0123456789abcdef01234567" {
 		t.Fatalf("ingest token not decoded: %+v", src.IngestToken)
 	}
@@ -131,7 +116,7 @@ func TestUpdateSource_errorApplicationRoute(t *testing.T) {
 	if got.Method != http.MethodPatch || got.Path != "/v1/errors/applications/"+testID {
 		t.Fatalf("unexpected call %+v", got)
 	}
-	assertJSON(t, got.Body, `{"name":"web","description":null,"environment":"staging","platform":"browser","paused":false}`)
+	acctest.AssertJSON(t, []byte(got.Body), `{"name":"web","description":null,"environment":"staging","platform":"browser","paused":false}`)
 	if src.IngestToken != nil {
 		t.Fatalf("PATCH answers carry no token")
 	}
@@ -243,7 +228,7 @@ func TestTelemetrySourceRequest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	assertJSON(t, string(b), `{"name":"api","description":null,"signals":["logs","traces"]}`)
+	acctest.AssertJSON(t, b, `{"name":"api","description":null,"signals":["logs","traces"]}`)
 
 	config.Environment = types.StringValue("staging")
 	config.Paused = types.BoolValue(true)
@@ -254,7 +239,7 @@ func TestTelemetrySourceRequest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	assertJSON(t, string(b), `{"name":"api","description":"pods","environment":"staging","signals":["logs","traces"],"paused":true}`)
+	acctest.AssertJSON(t, b, `{"name":"api","description":"pods","environment":"staging","signals":["logs","traces"],"paused":true}`)
 }
 
 func TestErrorApplicationRequest(t *testing.T) {
@@ -271,5 +256,5 @@ func TestErrorApplicationRequest(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Never signals: the API fixes them to ["errors"] for applications.
-	assertJSON(t, string(b), `{"name":"web","description":null,"platform":"browser"}`)
+	acctest.AssertJSON(t, b, `{"name":"web","description":null,"platform":"browser"}`)
 }

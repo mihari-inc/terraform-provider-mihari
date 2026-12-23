@@ -32,7 +32,6 @@ type Monitor struct {
 	SSLExpiryThresholdDays    *int64
 	DomainExpiryThresholdDays *int64
 	ExpiryAlertVia            *string
-	SeverityOnDown            *string
 	Regions                   []string
 	Team                      *string
 	Tags                      []string
@@ -100,7 +99,6 @@ type monitorInput struct {
 	SSLExpiryThresholdDays    client.Opt[int64]         `json:"sslExpiryThresholdDays"`
 	DomainExpiryThresholdDays client.Opt[int64]         `json:"domainExpiryThresholdDays"`
 	ExpiryAlertVia            client.Opt[string]        `json:"expiryAlertVia"`
-	SeverityOnDown            client.Opt[string]        `json:"severityOnDown"`
 	Regions                   client.Opt[[]string]      `json:"regions"`
 	Team                      client.Opt[string]        `json:"team"`
 	Tags                      client.Opt[[]string]      `json:"tags"`
@@ -162,7 +160,6 @@ type monitorConfigView struct {
 	DNSRecordType             *string     `json:"dnsRecordType"`
 	DNSExpectedValue          *string     `json:"dnsExpectedValue"`
 	EscalationPolicy          *policyView `json:"escalationPolicy"`
-	SeverityOnDown            *string     `json:"severityOnDown"`
 	VerifySSL                 bool        `json:"verifySsl"`
 	SSLExpiryThresholdDays    *int64      `json:"sslExpiryThresholdDays"`
 	DomainExpiryThresholdDays *int64      `json:"domainExpiryThresholdDays"`
@@ -446,7 +443,6 @@ func applyMonitorInput(m *Monitor, in monitorInput, create bool) {
 		m.DomainExpiryThresholdDays = in.DomainExpiryThresholdDays.Ptr()
 	}
 	setNullableString(&m.ExpiryAlertVia, in.ExpiryAlertVia)
-	setNullableString(&m.SeverityOnDown, in.SeverityOnDown)
 	if in.Regions.IsSet() {
 		regions, _ := in.Regions.Get()
 		m.Regions = uniqueSorted(regions)
@@ -544,7 +540,7 @@ func monitorDetail(f *acctest.FakeAPI, m *Monitor) monitorDetailView {
 			FollowRedirects: m.FollowRedirects, RequestHeaders: append([]Header{}, m.RequestHeaders...),
 			RequestBody: m.RequestBody, Keyword: m.Keyword, ExpectedStatusCode: m.ExpectedStatusCode,
 			DNSRecordType: m.DNSRecordType, DNSExpectedValue: m.DNSExpectedValue, EscalationPolicy: policy,
-			SeverityOnDown: m.SeverityOnDown, VerifySSL: m.VerifySSL, SSLExpiryThresholdDays: m.SSLExpiryThresholdDays,
+			VerifySSL: m.VerifySSL, SSLExpiryThresholdDays: m.SSLExpiryThresholdDays,
 			DomainExpiryThresholdDays: m.DomainExpiryThresholdDays, GithubRepo: m.GithubRepo,
 			DataSourceIDs: uniqueSorted(m.DataSourceIDs), ExpiryAlertVia: m.ExpiryAlertVia,
 		},

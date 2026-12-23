@@ -63,18 +63,6 @@ func primary(s *terraform.State, addr string) (*terraform.InstanceState, error) 
 	return rs.Primary, nil
 }
 
-// captureID stores the ID of addr in *dst (for PreConfig out-of-band edits).
-func captureID(addr string, dst *string) resource.TestCheckFunc {
-	return func(s *terraform.State) error {
-		is, err := primary(s, addr)
-		if err != nil {
-			return err
-		}
-		*dst = is.ID
-		return nil
-	}
-}
-
 // childImportID builds "<status_page_id>/<id>" for sections and components.
 func childImportID(addr string) resource.ImportStateIdFunc {
 	return func(s *terraform.State) (string, error) {
@@ -140,17 +128,6 @@ func attr(name string) tfjsonpath.Path { return tfjsonpath.New(name) }
 // Terraform wraps diagnostic text at 78 columns.
 func expectError(pattern string) *regexp.Regexp {
 	return regexp.MustCompile(strings.ReplaceAll(pattern, " ", `\s+`))
-}
-
-// fakeOnly runs check against the fake (it inspects what the API received,
-// which a real platform does not expose); it is a no-op in real mode.
-func fakeOnly(env *acctest.Env, check func(f *acctest.FakeAPI) error) resource.TestCheckFunc {
-	return func(*terraform.State) error {
-		if env.Fake == nil {
-			return nil
-		}
-		return check(env.Fake)
-	}
 }
 
 // fakeMonitorID / fakeHeartbeatID are seeded by withFakeSources.

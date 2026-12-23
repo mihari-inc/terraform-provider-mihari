@@ -93,6 +93,11 @@ func TestRead_refreshesFromAPI(t *testing.T) {
 	if first["delay_minutes"].(types.Int64).ValueInt64() != 0 {
 		t.Fatalf("first step = %v", first)
 	}
+	// How the ladder ends is read too (an import, a change in the web UI).
+	if got.RepeatCount.ValueInt64() != 2 || got.RepeatDelayMinutes.ValueInt64() != 15 ||
+		got.FallbackPolicyID.ValueString() != testNightID {
+		t.Fatalf("ladder end = %v, %v, %v", got.RepeatCount, got.RepeatDelayMinutes, got.FallbackPolicyID)
+	}
 }
 
 func TestDelete_notFoundIsSuccess(t *testing.T) {

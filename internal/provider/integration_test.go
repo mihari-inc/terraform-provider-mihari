@@ -143,10 +143,7 @@ func TestIntegration_completeExample(t *testing.T) {
 						knownvalue.StringExact(slug+" primary")),
 					statecheck.ExpectSensitiveValue("mihari_heartbeat.nightly_billing", tfjsonpath.New("ping_url")),
 				},
-				Check: func(s *terraform.State) error {
-					scheduleID = s.RootModule().Resources["mihari_on_call_schedule.primary"].Primary.ID
-					return nil
-				},
+				Check: acctest.CaptureID("mihari_on_call_schedule.primary", &scheduleID),
 			},
 			{
 				// A schedule an escalation step still targets cannot be deleted

@@ -53,7 +53,7 @@ output "cluster_metrics_source_id" {
 - `last_event_at` (String) Time of the last ingested event (RFC 3339), null when nothing was ingested yet.
 - `paused` (Boolean) Whether ingestion is paused.
 - `protocols` (Set of String) Ingest protocols enabled by the signals (`otlp`, `vector`, `prometheus`).
-- `public_key` (String, Sensitive) Public key of the object. **Sensitive**: it authenticates ingestion on every Mihari ingest route (OTLP, Vector, Prometheus and Sentry), not only the Sentry-compatible one. It never changes and cannot be rotated.
+- `public_key` (String, Sensitive) Public key of the object. Ingestion accepts it from an error application only, and only on the Sentry-compatible routes (`/v1/ingest/sentry/*`): a telemetry source's public key authenticates nothing. It never changes and cannot be rotated.
 - `signals` (Set of String) Signals the source receives (`logs`, `metrics`, `traces`).
 - `slug` (String) URL-friendly identifier derived from the name at creation. It never changes, even on rename.
 - `token_prefix` (String) First characters of the current ingest token, to recognise it without revealing it. Changes when the token is rotated.

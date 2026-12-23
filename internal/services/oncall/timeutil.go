@@ -29,7 +29,8 @@ func toWireInstant(s string) (string, error) {
 }
 
 // loadZone resolves an IANA zone, falling back to UTC for anything the
-// embedded database does not know (the API validated it with Intl).
+// embedded database (linked by the framework package, which validates
+// `timezone`) does not know (the API validated it with Intl).
 func loadZone(tz string) *time.Location {
 	if tz == "" || tz == "Local" {
 		return time.UTC
@@ -80,15 +81,6 @@ func sameStart(a, b types.String) bool {
 	return err == nil && sameInstant(a, t)
 }
 
-// keepSpellingFold keeps the prior spelling of a case-insensitive identifier
-// (an IANA zone such as "europe/paris") when the API canonicalized its case.
-func keepSpellingFold(prior types.String, apiValue string) types.String {
-	if !prior.IsNull() && !prior.IsUnknown() && strings.EqualFold(prior.ValueString(), apiValue) {
-		return prior
-	}
-	return types.StringValue(apiValue)
-}
-
 // ── validators ─────────────────────────────────────────────────────────────
 
 // startValidator accepts RFC 3339 timestamps with an offset (or Z) and at most
@@ -117,25 +109,5 @@ func (startValidator) ValidateString(_ context.Context, req validator.StringRequ
 	if t.Nanosecond()%int(time.Millisecond) != 0 {
 		resp.Diagnostics.AddAttributeError(req.Path, "Invalid start",
 			fmt.Sprintf("%q has sub-millisecond digits; the API stores milliseconds. Remove the extra digits.", raw))
-	}
-}
-
-// timezoneValidator accepts IANA zone names.
-type timezoneValidator struct{}
-
-func (timezoneValidator) Description(context.Context) string {
-	return "value must be an IANA time zone name such as Europe/Paris or UTC"
-}
-
-func (v timezoneValidator) MarkdownDescription(ctx context.Context) string { return v.Description(ctx) }
-
-func (timezoneValidator) ValidateString(_ context.Context, req validator.StringRequest, resp *validator.StringResponse) {
-	if req.ConfigValue.IsNull() || req.ConfigValue.IsUnknown() {
-		return
-	}
-	tz := req.ConfigValue.ValueString()
-	if _, err := time.LoadLocation(tz); err != nil || tz == "" || tz == "Local" || strings.TrimSpace(tz) != tz {
-		resp.Diagnostics.AddAttributeError(req.Path, "Invalid timezone",
-			fmt.Sprintf("%q is not an IANA time zone name. Use a name such as \"Europe/Paris\", \"America/New_York\" or \"UTC\".", tz))
 	}
 }

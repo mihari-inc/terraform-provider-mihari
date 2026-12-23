@@ -233,7 +233,7 @@ func TestStatusPageResource_deletedOutsideTerraform(t *testing.T) {
 		Steps: []resource.TestStep{
 			{
 				Config: pageConfig(name, slug, ""),
-				Check:  captureID(pageRes, &pageID),
+				Check:  acctest.CaptureID(pageRes, &pageID),
 			},
 			{
 				PreConfig: outOfBand(t, func(ctx context.Context) error {
@@ -259,7 +259,7 @@ func TestStatusPageResource_driftFromWebUI(t *testing.T) {
 	env.Test(resource.TestCase{
 		CheckDestroy: checkDestroyed(env),
 		Steps: []resource.TestStep{
-			{Config: config, Check: captureID(pageRes, &pageID)},
+			{Config: config, Check: acctest.CaptureID(pageRes, &pageID)},
 			{
 				PreConfig: outOfBand(t, func(ctx context.Context) error {
 					_, err := statuspage.UpdateStatusPage(ctx, env.Client, pageID, statuspage.StatusPageRequest{
@@ -332,7 +332,7 @@ func TestStatusPageResource_allowedIPs(t *testing.T) {
 		Steps: []resource.TestStep{
 			{
 				Config: pageConfig(name, slug, `  allowed_ips = ["203.0.113.7", "10.0.0.0/8", "2001:db8::/32"]`),
-				Check:  captureID(pageRes, &pageID),
+				Check:  acctest.CaptureID(pageRes, &pageID),
 				ConfigStateChecks: []statecheck.StateCheck{
 					statecheck.ExpectKnownValue(pageRes, attr("allowed_ips"), knownvalue.SetExact([]knownvalue.Check{
 						knownvalue.StringExact("203.0.113.7"),
@@ -390,7 +390,7 @@ func TestStatusPageResource_password(t *testing.T) {
 	}
 	// expectPassword checks what the fake received (plain text, write count).
 	expectPassword := func(want string, writes int) resource.TestCheckFunc {
-		return fakeOnly(env, func(f *acctest.FakeAPI) error {
+		return acctest.FakeOnly(env, func(f *acctest.FakeAPI) error {
 			got, set := statuspagefake.Password(f, pageID)
 			if want == "" && set {
 				return fmt.Errorf("password = %q, want none", got)
@@ -413,7 +413,7 @@ func TestStatusPageResource_password(t *testing.T) {
 		Steps: []resource.TestStep{
 			{
 				Config: withPassword("first-secret", 1, ""),
-				Check:  resource.ComposeTestCheckFunc(captureID(pageRes, &pageID), expectPassword("first-secret", 1)),
+				Check:  resource.ComposeTestCheckFunc(acctest.CaptureID(pageRes, &pageID), expectPassword("first-secret", 1)),
 				ConfigStateChecks: []statecheck.StateCheck{
 					protected(true),
 					// Never stored.
@@ -537,8 +537,8 @@ variable "page_password" {
 		Steps: []resource.TestStep{{
 			Config: config,
 			Check: resource.ComposeTestCheckFunc(
-				captureID(pageRes, &pageID),
-				fakeOnly(env, func(f *acctest.FakeAPI) error {
+				acctest.CaptureID(pageRes, &pageID),
+				acctest.FakeOnly(env, func(f *acctest.FakeAPI) error {
 					if got, _ := statuspagefake.Password(f, pageID); got != "from-a-variable" {
 						return fmt.Errorf("password = %q", got)
 					}
@@ -694,7 +694,7 @@ func TestStatusPageResource_locales(t *testing.T) {
 		Steps: []resource.TestStep{
 			{
 				Config: pageConfig(name, slug, "  default_locale = \"fr\"\n  locales = [\"fr\", \"en\"]"),
-				Check:  captureID(pageRes, &pageID),
+				Check:  acctest.CaptureID(pageRes, &pageID),
 				ConfigStateChecks: []statecheck.StateCheck{
 					statecheck.ExpectKnownValue(pageRes, attr("default_locale"), knownvalue.StringExact("fr")),
 					// Order is the public language switcher order.

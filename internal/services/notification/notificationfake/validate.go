@@ -3,12 +3,13 @@ package notificationfake
 import (
 	"encoding/json"
 	"fmt"
-	"net/netip"
 	"net/url"
 	"regexp"
 	"sort"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/mihari-inc/terraform-provider-mihari/internal/acctest"
 )
 
 // Contract §6 rules, read independently from the provider package.
@@ -132,9 +133,7 @@ func validDestination(channelType, value string) string {
 }
 
 // publicHTTPSProblem mirrors the platform's assertPublicHttpsUrl SSRF guard
-// (integrations/safe-url.ts). The fake cannot resolve DNS: names that would
-// resolve to a private address (localhost, *.localhost, *.local, *.internal)
-// or not at all (single-label names) are refused by name instead.
+// (integrations/safe-url.ts), its host judged by name (acctest.ClassifyHost).
 func publicHTTPSProblem(raw, label string) string {
 	u, err := url.Parse(raw)
 	if err != nil || u.Host == "" {
@@ -147,43 +146,15 @@ func publicHTTPSProblem(raw, label string) string {
 		return label + " must not embed credentials."
 	}
 	host := strings.ToLower(u.Hostname())
-	if ip, err := netip.ParseAddr(host); err == nil {
-		if isPrivateIP(ip) {
-			return fmt.Sprintf("%s must point at a public address, not %s.", label, host)
-		}
-		return ""
-	}
-	switch {
-	case host == "localhost" || strings.HasSuffix(host, ".localhost"):
+	switch acctest.ClassifyHost(host) {
+	case acctest.HostPrivate:
+		return fmt.Sprintf("%s must point at a public address, not %s.", label, host)
+	case acctest.HostLoopbackName:
 		return fmt.Sprintf("%s resolves to a private address (127.0.0.1), which this server will not call.", label)
-	case strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".internal") || !strings.Contains(host, "."):
+	case acctest.HostUnresolvable:
 		return fmt.Sprintf("%s host %q could not be resolved.", label, host)
 	}
 	return ""
-}
-
-var privateNets = []netip.Prefix{
-	netip.MustParsePrefix("0.0.0.0/8"), netip.MustParsePrefix("10.0.0.0/8"),
-	netip.MustParsePrefix("100.64.0.0/10"), netip.MustParsePrefix("127.0.0.0/8"),
-	netip.MustParsePrefix("169.254.0.0/16"), netip.MustParsePrefix("172.16.0.0/12"),
-	netip.MustParsePrefix("192.0.0.0/24"), netip.MustParsePrefix("192.0.2.0/24"),
-	netip.MustParsePrefix("192.168.0.0/16"), netip.MustParsePrefix("198.18.0.0/15"),
-	netip.MustParsePrefix("198.51.100.0/24"), netip.MustParsePrefix("203.0.113.0/24"),
-	netip.MustParsePrefix("224.0.0.0/3"), netip.MustParsePrefix("::/128"),
-	netip.MustParsePrefix("::1/128"), netip.MustParsePrefix("fc00::/7"),
-	netip.MustParsePrefix("fe80::/10"), netip.MustParsePrefix("ff00::/8"),
-}
-
-// isPrivateIP reports whether addr is private, loopback, link-local or
-// otherwise reserved (IPv4-mapped IPv6 addresses included).
-func isPrivateIP(addr netip.Addr) bool {
-	addr = addr.Unmap().WithZone("")
-	for _, p := range privateNets {
-		if p.Contains(addr) {
-			return true
-		}
-	}
-	return false
 }
 
 func contains(list []string, v string) bool {

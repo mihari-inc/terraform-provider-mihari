@@ -71,7 +71,7 @@ output "api_ingest_token" {
 - `id` (String) Telemetry source ID (UUID).
 - `ingest_token` (String, Sensitive) Plaintext ingest token (`mih_ingest_…`) sent by collectors and SDKs as `Authorization: Bearer <token>` (or `X-Mihari-Token`). The API returns it only when the object is created or the token rotated, so it is only known after one of those: it is **null after `terraform import`**, and set to null on refresh when the token was rotated outside Terraform (change `token_rotation` to mint a new one). It is stored in the Terraform state: use an encrypted backend.
 - `protocols` (Set of String) Ingest protocols enabled by `signals`: `otlp` and `vector` for logs, `otlp` and `prometheus` for metrics, `otlp` for traces.
-- `public_key` (String, Sensitive) Public key of the object. **Sensitive**: it authenticates ingestion on every Mihari ingest route (OTLP, Vector, Prometheus and Sentry), not only the Sentry-compatible one. It never changes and cannot be rotated.
+- `public_key` (String, Sensitive) Public key of the object. Ingestion accepts it from an error application only, and only on the Sentry-compatible routes (`/v1/ingest/sentry/*`): a telemetry source's public key authenticates nothing. It never changes and cannot be rotated.
 - `slug` (String) URL-friendly identifier derived from the name at creation. It never changes, even on rename.
 - `token_prefix` (String) First characters of the current ingest token, to recognise it without revealing it. Changes when the token is rotated.
 

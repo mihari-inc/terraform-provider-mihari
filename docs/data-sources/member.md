@@ -3,12 +3,12 @@
 page_title: "mihari_member Data Source - Mihari"
 subcategory: ""
 description: |-
-  Looks up a member of the organization by email. Use user_id — not id — as an escalation policy user target or an on-call schedule participant.
+  Looks up a member of the organization by email. Use user_id — not id — as an escalation policy user target or an on-call schedule participant. A pending invitation has no user_id yet: an on-call schedule names it by its id, and it pages nobody.
 ---
 
 # mihari_member (Data Source)
 
-Looks up a member of the organization by email. Use `user_id` — not `id` — as an escalation policy `user` target or an on-call schedule participant.
+Looks up a member of the organization by email. Use `user_id` — not `id` — as an escalation policy `user` target or an on-call schedule participant. A pending invitation has no `user_id` yet: an on-call schedule names it by its `id`, and it pages nobody.
 
 
 
@@ -25,4 +25,4 @@ Looks up a member of the organization by email. Use `user_id` — not `id` — a
 - `name` (String) Display name. Null while an invitation is pending.
 - `role` (String) One of `owner`, `admin`, `responder`, `viewer`.
 - `status` (String) `active`, or `invited` while the invitation is pending.
-- `user_id` (String) ID of the member's user account — the ID escalation targets and on-call participants reference. Null while an invitation is pending.
+- `user_id` (String) ID of the member's user account — the ID escalation targets and on-call participants reference. Null while an invitation is pending (an on-call schedule then takes `id`).

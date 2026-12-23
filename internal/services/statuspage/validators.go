@@ -21,7 +21,8 @@ var (
 	dnsLabelRE = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 	localeRE   = regexp.MustCompile(`^[a-zA-Z0-9-]{2,10}$`)
 	// uuidRE is what the API's ParseUUIDPipe / @IsUUID accept (any case; the
-	// API answers lower case and idValue keeps the configured spelling).
+	// API answers lower case and framework.KeepPriorCase keeps the
+	// configured spelling).
 	uuidRE = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
 
 	themes           = []string{"light", "dark", "system"}

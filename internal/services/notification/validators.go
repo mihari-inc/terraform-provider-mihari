@@ -3,7 +3,6 @@ package notification
 import (
 	"context"
 	"fmt"
-	"net/url"
 	"regexp"
 	"strings"
 
@@ -11,6 +10,8 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
+
+	"github.com/mihari-inc/terraform-provider-mihari/internal/framework"
 )
 
 // ── attribute validators ───────────────────────────────────────────────────
@@ -80,30 +81,10 @@ func (httpsURLValidator) ValidateString(_ context.Context, req validator.StringR
 	if req.ConfigValue.IsNull() || req.ConfigValue.IsUnknown() {
 		return
 	}
-	if reason := httpsURLProblem(req.ConfigValue.ValueString()); reason != "" {
+	if reason := framework.URLProblem(req.ConfigValue.ValueString(), "https"); reason != "" {
 		resp.Diagnostics.AddAttributeError(req.Path, "Invalid URL",
 			fmt.Sprintf("%s must be an https:// URL: %s. (The value is sensitive and not shown.)", req.Path, reason))
 	}
-}
-
-func httpsURLProblem(raw string) string {
-	if raw != strings.TrimSpace(raw) || strings.ContainsAny(raw, " \t\r\n") {
-		return "it contains whitespace"
-	}
-	u, err := url.Parse(raw)
-	if err != nil {
-		return "it cannot be parsed"
-	}
-	if !strings.EqualFold(u.Scheme, "https") {
-		return "the scheme is not https (plain http and other schemes are refused by the platform)"
-	}
-	if u.Hostname() == "" {
-		return "it has no host"
-	}
-	if u.User != nil {
-		return "it embeds credentials (user:password@), which the platform refuses"
-	}
-	return ""
 }
 
 // ── resource config validator ──────────────────────────────────────────────
@@ -128,7 +109,7 @@ func (destinationValidator) MarkdownDescription(context.Context) string {
 func (destinationValidator) ValidateResource(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
 	var channelType types.String
 	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("type"), &channelType)...)
-	if resp.Diagnostics.HasError() || !known(channelType) {
+	if resp.Diagnostics.HasError() || !framework.Known(channelType) {
 		return
 	}
 	want, ok := destinationByType[channelType.ValueString()]
@@ -147,7 +128,7 @@ func (destinationValidator) ValidateResource(ctx context.Context, req resource.V
 		case name == want && value.IsNull():
 			resp.Diagnostics.AddAttributeError(path.Root(name), "Missing channel destination",
 				fmt.Sprintf("A notification channel with type = %q needs %s.", channelType.ValueString(), name))
-		case name != want && known(value):
+		case name != want && framework.Known(value):
 			resp.Diagnostics.AddAttributeError(path.Root(name), "Attribute not allowed for this channel type",
 				fmt.Sprintf("%s can only be set when type = %q; a %q channel uses %s. Remove %s.",
 					name, typeByDestination[name], channelType.ValueString(), want, name))

@@ -1,6 +1,11 @@
 // Package escalation implements the escalation policy resource and data
 // source (`/v1/escalation-policies`): the ladder of steps Mihari pages when a
 // monitor, heartbeat or telemetry alert rule attached to the policy fails.
+//
+// A step pages its targets (a page step), tests a rule and, when its
+// condition holds, hands the incident to another policy, runs one then lets
+// the ladder go on, or stops the escalation (a rule step), or holds the
+// policy's runbook and pages nobody (a runbook step, one per policy at most).
 package escalation
 
 import (

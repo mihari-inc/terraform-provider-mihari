@@ -39,14 +39,6 @@ func hclSet(values ...string) string {
 	return "[" + strings.Join(quoted, ", ") + "]"
 }
 
-func setOf(values ...string) knownvalue.Check {
-	checks := make([]knownvalue.Check, len(values))
-	for i, v := range values {
-		checks[i] = knownvalue.StringExact(v)
-	}
-	return knownvalue.SetExact(checks)
-}
-
 func TestMonitorResource_references(t *testing.T) {
 	env := newEnv(t)
 	refs := seedRefs(t, env)
@@ -63,7 +55,7 @@ func TestMonitorResource_references(t *testing.T) {
 				ConfigStateChecks: []statecheck.StateCheck{
 					sameID.AddStateValue(monitorAddr, tfjsonpath.New("id")),
 					expectMonitor("escalation_policy_id", knownvalue.StringExact(policyA)),
-					expectMonitor("data_source_ids", setOf(sourceA)),
+					expectMonitor("data_source_ids", acctest.StringSetExact(sourceA)),
 				},
 			},
 			{ResourceName: monitorAddr, ImportState: true, ImportStateVerify: true},
@@ -78,7 +70,7 @@ func TestMonitorResource_references(t *testing.T) {
 				ConfigStateChecks: []statecheck.StateCheck{
 					sameID.AddStateValue(monitorAddr, tfjsonpath.New("id")),
 					expectMonitor("escalation_policy_id", knownvalue.StringExact(policyB)),
-					expectMonitor("data_source_ids", setOf(sourceA, sourceB)),
+					expectMonitor("data_source_ids", acctest.StringSetExact(sourceA, sourceB)),
 				},
 			},
 			{
@@ -89,7 +81,7 @@ func TestMonitorResource_references(t *testing.T) {
 					plancheck.ExpectEmptyPlan(),
 				}},
 				ConfigStateChecks: []statecheck.StateCheck{
-					expectMonitor("data_source_ids", setOf(sourceA, sourceB)),
+					expectMonitor("data_source_ids", acctest.StringSetExact(sourceA, sourceB)),
 				},
 			},
 			{
@@ -120,7 +112,7 @@ func TestMonitorResource_references(t *testing.T) {
 					plancheck.ExpectEmptyPlan(),
 				}},
 				ConfigStateChecks: []statecheck.StateCheck{
-					expectMonitor("data_source_ids", setOf(sourceB)),
+					expectMonitor("data_source_ids", acctest.StringSetExact(sourceB)),
 				},
 			},
 			{
@@ -272,7 +264,7 @@ func TestMonitorResource_outOfBandChanges(t *testing.T) {
 		Steps: []resource.TestStep{
 			{
 				Config: cfg,
-				Check:  captureID(monitorAddr, &id),
+				Check:  acctest.CaptureID(monitorAddr, &id),
 			},
 			{
 				PreConfig: mustDo(t, "editing the monitor out of band", func(ctx context.Context) error {

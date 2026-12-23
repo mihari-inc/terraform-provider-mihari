@@ -31,14 +31,6 @@ resource "mihari_telemetry_source" "test" {
 
 func attr(name string) tfjsonpath.Path { return tfjsonpath.New(name) }
 
-func setOf(values ...string) []knownvalue.Check {
-	out := make([]knownvalue.Check, 0, len(values))
-	for _, v := range values {
-		out = append(out, knownvalue.StringExact(v))
-	}
-	return out
-}
-
 func TestTelemetrySource_lifecycle(t *testing.T) {
 	env := newEnv(t)
 	name := acctest.RandomName("src")
@@ -56,7 +48,7 @@ func TestTelemetrySource_lifecycle(t *testing.T) {
 				ConfigPlanChecks: resource.ConfigPlanChecks{
 					PreApply: []plancheck.PlanCheck{
 						plancheck.ExpectResourceAction(sourceAddr, plancheck.ResourceActionCreate),
-						plancheck.ExpectKnownValue(sourceAddr, attr("signals"), knownvalue.SetExact(setOf("logs"))),
+						plancheck.ExpectKnownValue(sourceAddr, attr("signals"), acctest.StringSetExact("logs")),
 						plancheck.ExpectUnknownValue(sourceAddr, attr("ingest_token")),
 					},
 				},
@@ -64,8 +56,8 @@ func TestTelemetrySource_lifecycle(t *testing.T) {
 					statecheck.ExpectKnownValue(sourceAddr, attr("name"), knownvalue.StringExact(name)),
 					statecheck.ExpectKnownValue(sourceAddr, attr("description"), knownvalue.Null()),
 					statecheck.ExpectKnownValue(sourceAddr, attr("environment"), knownvalue.StringExact("production")),
-					statecheck.ExpectKnownValue(sourceAddr, attr("signals"), knownvalue.SetExact(setOf("logs"))),
-					statecheck.ExpectKnownValue(sourceAddr, attr("protocols"), knownvalue.SetExact(setOf("otlp", "vector"))),
+					statecheck.ExpectKnownValue(sourceAddr, attr("signals"), acctest.StringSetExact("logs")),
+					statecheck.ExpectKnownValue(sourceAddr, attr("protocols"), acctest.StringSetExact("otlp", "vector")),
 					statecheck.ExpectKnownValue(sourceAddr, attr("paused"), knownvalue.Bool(false)),
 					statecheck.ExpectKnownValue(sourceAddr, attr("token_rotation"), knownvalue.Null()),
 					statecheck.ExpectKnownValue(sourceAddr, attr("slug"), knownvalue.StringExact(name)),
@@ -109,8 +101,8 @@ func TestTelemetrySource_lifecycle(t *testing.T) {
 					statecheck.ExpectKnownValue(sourceAddr, attr("name"), knownvalue.StringExact(name+"-renamed")),
 					statecheck.ExpectKnownValue(sourceAddr, attr("description"), knownvalue.StringExact("API pods")),
 					statecheck.ExpectKnownValue(sourceAddr, attr("environment"), knownvalue.StringExact("staging")),
-					statecheck.ExpectKnownValue(sourceAddr, attr("signals"), knownvalue.SetExact(setOf("logs", "metrics", "traces"))),
-					statecheck.ExpectKnownValue(sourceAddr, attr("protocols"), knownvalue.SetExact(setOf("otlp", "vector", "prometheus"))),
+					statecheck.ExpectKnownValue(sourceAddr, attr("signals"), acctest.StringSetExact("logs", "metrics", "traces")),
+					statecheck.ExpectKnownValue(sourceAddr, attr("protocols"), acctest.StringSetExact("otlp", "vector", "prometheus")),
 					statecheck.ExpectKnownValue(sourceAddr, attr("paused"), knownvalue.Bool(true)),
 					sameID.AddStateValue(sourceAddr, attr("id")),
 					sameSlug.AddStateValue(sourceAddr, attr("slug")),
@@ -137,7 +129,7 @@ func TestTelemetrySource_lifecycle(t *testing.T) {
 					statecheck.ExpectKnownValue(sourceAddr, attr("description"), knownvalue.Null()),
 					statecheck.ExpectKnownValue(sourceAddr, attr("environment"), knownvalue.StringExact("staging")),
 					statecheck.ExpectKnownValue(sourceAddr, attr("paused"), knownvalue.Bool(true)),
-					statecheck.ExpectKnownValue(sourceAddr, attr("protocols"), knownvalue.SetExact(setOf("otlp", "prometheus"))),
+					statecheck.ExpectKnownValue(sourceAddr, attr("protocols"), acctest.StringSetExact("otlp", "prometheus")),
 					sameID.AddStateValue(sourceAddr, attr("id")),
 					sameToken.AddStateValue(sourceAddr, attr("ingest_token")),
 				},
@@ -150,12 +142,12 @@ func TestTelemetrySource_lifecycle(t *testing.T) {
 				ConfigPlanChecks: resource.ConfigPlanChecks{
 					PreApply: []plancheck.PlanCheck{
 						plancheck.ExpectResourceAction(sourceAddr, plancheck.ResourceActionUpdate),
-						plancheck.ExpectKnownValue(sourceAddr, attr("signals"), knownvalue.SetExact(setOf("logs"))),
+						plancheck.ExpectKnownValue(sourceAddr, attr("signals"), acctest.StringSetExact("logs")),
 					},
 				},
 				ConfigStateChecks: []statecheck.StateCheck{
-					statecheck.ExpectKnownValue(sourceAddr, attr("signals"), knownvalue.SetExact(setOf("logs"))),
-					statecheck.ExpectKnownValue(sourceAddr, attr("protocols"), knownvalue.SetExact(setOf("otlp", "vector"))),
+					statecheck.ExpectKnownValue(sourceAddr, attr("signals"), acctest.StringSetExact("logs")),
+					statecheck.ExpectKnownValue(sourceAddr, attr("protocols"), acctest.StringSetExact("otlp", "vector")),
 					statecheck.ExpectKnownValue(sourceAddr, attr("paused"), knownvalue.Bool(false)),
 					sameID.AddStateValue(sourceAddr, attr("id")),
 					sameToken.AddStateValue(sourceAddr, attr("ingest_token")),
@@ -182,7 +174,7 @@ func TestTelemetrySource_tokenRotation(t *testing.T) {
 				// has a fresh token.
 				Config: sourceConfig(name, `  token_rotation = "1"`),
 				Check: resource.ComposeTestCheckFunc(
-					captureID(sourceAddr, &id),
+					acctest.CaptureID(sourceAddr, &id),
 					expectRotations(env, sourcesPath, &id, 0),
 				),
 				ConfigStateChecks: []statecheck.StateCheck{
@@ -202,7 +194,7 @@ func TestTelemetrySource_tokenRotation(t *testing.T) {
 						plancheck.ExpectResourceAction(sourceAddr, plancheck.ResourceActionUpdate),
 						plancheck.ExpectUnknownValue(sourceAddr, attr("ingest_token")),
 						plancheck.ExpectUnknownValue(sourceAddr, attr("token_prefix")),
-						plancheck.ExpectKnownValue(sourceAddr, attr("protocols"), knownvalue.SetExact(setOf("otlp", "vector"))),
+						plancheck.ExpectKnownValue(sourceAddr, attr("protocols"), acctest.StringSetExact("otlp", "vector")),
 					},
 				},
 				ConfigStateChecks: []statecheck.StateCheck{
@@ -276,7 +268,7 @@ func TestTelemetrySource_importThenRotate(t *testing.T) {
 		Steps: []resource.TestStep{
 			{
 				Config: sourceConfig(name, `  signals = ["traces"]`),
-				Check:  captureID(sourceAddr, &id),
+				Check:  acctest.CaptureID(sourceAddr, &id),
 			},
 			{
 				// Forget the source without destroying it.
@@ -306,7 +298,7 @@ removed {
 				},
 				ConfigStateChecks: []statecheck.StateCheck{
 					statecheck.ExpectKnownValue(sourceAddr, attr("ingest_token"), knownvalue.Null()),
-					statecheck.ExpectKnownValue(sourceAddr, attr("protocols"), knownvalue.SetExact(setOf("otlp"))),
+					statecheck.ExpectKnownValue(sourceAddr, attr("protocols"), acctest.StringSetExact("otlp")),
 				},
 			},
 			{
@@ -345,7 +337,7 @@ func TestTelemetrySource_outOfBandDelete(t *testing.T) {
 		Steps: []resource.TestStep{
 			{
 				Config: sourceConfig(name, ""),
-				Check:  captureID(sourceAddr, &id),
+				Check:  acctest.CaptureID(sourceAddr, &id),
 			},
 			{
 				// Read answers 404 → the resource leaves the state and is recreated.
@@ -379,7 +371,7 @@ resource "mihari_error_application" "app" {
 		Steps: []resource.TestStep{
 			{
 				Config: cfg,
-				Check:  captureID("mihari_error_application.app", &appID),
+				Check:  acctest.CaptureID("mihari_error_application.app", &appID),
 			},
 			{
 				// An error application ID on the telemetry route is a 404.
@@ -418,7 +410,7 @@ func TestTelemetrySource_outOfBandChanges(t *testing.T) {
 		Steps: []resource.TestStep{
 			{
 				Config: sourceConfig(name, ""),
-				Check:  captureID(sourceAddr, &id),
+				Check:  acctest.CaptureID(sourceAddr, &id),
 			},
 			{
 				// Unset Optional+Computed arguments are not managed: pausing the
@@ -442,14 +434,14 @@ func TestTelemetrySource_outOfBandChanges(t *testing.T) {
 						plancheck.ExpectResourceAction(sourceAddr, plancheck.ResourceActionUpdate),
 						plancheck.ExpectKnownValue(sourceAddr, attr("name"), knownvalue.StringExact(name)),
 						plancheck.ExpectKnownValue(sourceAddr, attr("description"), knownvalue.Null()),
-						plancheck.ExpectKnownValue(sourceAddr, attr("signals"), knownvalue.SetExact(setOf("logs"))),
+						plancheck.ExpectKnownValue(sourceAddr, attr("signals"), acctest.StringSetExact("logs")),
 						plancheck.ExpectUnknownValue(sourceAddr, attr("protocols")),
 					},
 				},
 				ConfigStateChecks: []statecheck.StateCheck{
 					statecheck.ExpectKnownValue(sourceAddr, attr("name"), knownvalue.StringExact(name)),
 					statecheck.ExpectKnownValue(sourceAddr, attr("description"), knownvalue.Null()),
-					statecheck.ExpectKnownValue(sourceAddr, attr("protocols"), knownvalue.SetExact(setOf("otlp", "vector"))),
+					statecheck.ExpectKnownValue(sourceAddr, attr("protocols"), acctest.StringSetExact("otlp", "vector")),
 					statecheck.ExpectKnownValue(sourceAddr, attr("paused"), knownvalue.Bool(true)),
 					statecheck.ExpectKnownValue(sourceAddr, attr("environment"), knownvalue.StringExact("development")),
 				},

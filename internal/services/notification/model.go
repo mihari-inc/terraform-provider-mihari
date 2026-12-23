@@ -5,6 +5,8 @@ import (
 	"strings"
 
 	"github.com/hashicorp/terraform-plugin-framework/types"
+
+	"github.com/mihari-inc/terraform-provider-mihari/internal/framework"
 )
 
 // channelModel is the Terraform shape shared by the resource and the data
@@ -90,26 +92,14 @@ func modelFromAPI(ch *Channel, prior channelModel) channelModel {
 }
 
 func keepEmail(prior types.String, api *string) types.String {
-	if api == nil || *api == "" {
-		return types.StringNull()
-	}
-	if known(prior) && strings.EqualFold(strings.TrimSpace(prior.ValueString()), *api) {
-		return prior
-	}
-	return types.StringValue(*api)
+	return framework.KeepPriorSpelling(prior, framework.StringPtr(api), func(prior, api string) bool {
+		return strings.EqualFold(strings.TrimSpace(prior), api)
+	})
 }
 
 func keepURL(prior types.String, api *string) types.String {
-	if api == nil || *api == "" {
-		return types.StringNull()
-	}
-	if known(prior) && sameURL(prior.ValueString(), *api) {
-		return prior
-	}
-	return types.StringValue(*api)
+	return framework.KeepPriorSpelling(prior, framework.StringPtr(api), sameURL)
 }
-
-func known(v types.String) bool { return !v.IsNull() && !v.IsUnknown() }
 
 // sameURL reports whether a and b address the same endpoint once the
 // normalizations a URL parser applies are ignored: scheme and host case, the

@@ -39,10 +39,13 @@ resource "mihari_escalation_policy" "p" {
 	}
 	return cfg + fmt.Sprintf(`
 resource "mihari_on_call_schedule" "s" {
-  name          = %q
-  start         = "2026-01-05T08:00:00Z"
-  rotation_type = "daily"
-  participants  = [data.mihari_member.me.user_id]%s
+  name = %q
+  rotations = [{
+    name          = "Daily"
+    start         = "2026-01-05T08:00:00Z"
+    rotation_type = "daily"
+    participants  = [{ type = "user", id = data.mihari_member.me.user_id }]
+  }]%s
 }
 `, name+" schedule", lifecycle)
 }

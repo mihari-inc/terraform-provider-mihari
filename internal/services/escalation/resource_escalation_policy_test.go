@@ -22,12 +22,14 @@ import (
 
 const policyAddr = "mihari_escalation_policy.test"
 
-func newEnv(t *testing.T) *acctest.Env {
+// newEnv starts the escalation domain against its fake, plus the stand-ins
+// (extra) a test registers for what other domains own.
+func newEnv(t *testing.T, extra ...func(*acctest.FakeAPI)) *acctest.Env {
 	t.Helper()
 	return acctest.New(t, acctest.Domain{
 		Resources:   escalation.Resources(),
 		DataSources: escalation.DataSources(),
-		Fakes:       []func(*acctest.FakeAPI){escalationfake.Register},
+		Fakes:       append([]func(*acctest.FakeAPI){escalationfake.Register}, extra...),
 	})
 }
 
@@ -150,9 +152,7 @@ resource "mihari_escalation_policy" "test" {
 					statecheck.ExpectKnownValue(policyAddr, tfjsonpath.New("created_at"), knownvalue.NotNull()),
 					statecheck.ExpectKnownValue(policyAddr, tfjsonpath.New("steps"), knownvalue.ListSizeExact(2)),
 					statecheck.ExpectKnownValue(policyAddr, stepPath(0).AtMapKey("delay_minutes"), knownvalue.Int64Exact(0)),
-					statecheck.ExpectKnownValue(policyAddr, stepPath(0).AtMapKey("methods"), knownvalue.SetExact([]knownvalue.Check{
-						knownvalue.StringExact("email"), knownvalue.StringExact("push"),
-					})),
+					statecheck.ExpectKnownValue(policyAddr, stepPath(0).AtMapKey("methods"), acctest.StringSetExact("email", "push")),
 					statecheck.ExpectKnownValue(policyAddr, stepPath(0).AtMapKey("channel_ids"), knownvalue.SetSizeExact(0)),
 					statecheck.ExpectKnownValue(policyAddr, targetPath(0, 0).AtMapKey("type"), knownvalue.StringExact("user")),
 					statecheck.ExpectKnownValue(policyAddr, targetPath(0, 0).AtMapKey("label"), labelOf(env, "Olivia Owner")),
@@ -183,9 +183,7 @@ resource "mihari_escalation_policy" "test" {
 					statecheck.ExpectKnownValue(policyAddr, tfjsonpath.New("name"), knownvalue.StringExact(name+"-renamed")),
 					statecheck.ExpectKnownValue(policyAddr, tfjsonpath.New("description"), knownvalue.StringExact("Reordered ladder")),
 					statecheck.ExpectKnownValue(policyAddr, targetPath(0, 0).AtMapKey("type"), knownvalue.StringExact("everyone")),
-					statecheck.ExpectKnownValue(policyAddr, stepPath(0).AtMapKey("methods"), knownvalue.SetExact([]knownvalue.Check{
-						knownvalue.StringExact("email"),
-					})),
+					statecheck.ExpectKnownValue(policyAddr, stepPath(0).AtMapKey("methods"), acctest.StringSetExact("email")),
 					statecheck.ExpectKnownValue(policyAddr, stepPath(1).AtMapKey("delay_minutes"), knownvalue.Int64Exact(10)),
 					statecheck.ExpectKnownValue(policyAddr, stepPath(1).AtMapKey("targets"), knownvalue.ListSizeExact(2)),
 					statecheck.ExpectKnownValue(policyAddr, targetPath(1, 0).AtMapKey("label"), labelOf(env, "Olivia Owner")),
@@ -276,11 +274,74 @@ func checkRemote(env *acctest.Env, fn func(*escalation.EscalationPolicy) error) 
 	}
 }
 
-// captureID stores the policy ID of the state in *id.
-func captureID(id *string) resource.TestCheckFunc {
-	return resource.TestCheckResourceAttrWith(policyAddr, "id", func(v string) error {
-		*id = v
-		return nil
+func TestEscalationPolicyResource_incidentSeverity(t *testing.T) {
+	env := newEnv(t)
+	name := acctest.RandomName("esc")
+	bySeverity := fmt.Sprintf(`
+resource "mihari_escalation_policy" "test" {
+  name  = %q
+  steps = [{
+    uses_incident_severity = true
+    targets                = [{ type = "everyone" }]
+  }]
+}
+`, name)
+	byMethods := fmt.Sprintf(`
+resource "mihari_escalation_policy" "test" {
+  name  = %q
+  steps = [{
+    methods = ["email"]
+    targets = [{ type = "everyone" }]
+  }]
+}
+`, name)
+	both := fmt.Sprintf(`
+resource "mihari_escalation_policy" "test" {
+  name  = %q
+  steps = [{
+    uses_incident_severity = true
+    methods                = ["email"]
+    targets                = [{ type = "everyone" }]
+  }]
+}
+`, name)
+
+	env.Test(resource.TestCase{
+		CheckDestroy: checkDestroyed(env),
+		Steps: []resource.TestStep{
+			{
+				Config: bySeverity,
+				ConfigStateChecks: []statecheck.StateCheck{
+					statecheck.ExpectKnownValue(policyAddr, stepPath(0).AtMapKey("uses_incident_severity"), knownvalue.Bool(true)),
+					statecheck.ExpectKnownValue(policyAddr, stepPath(0).AtMapKey("methods"), knownvalue.SetSizeExact(0)),
+				},
+			},
+			{
+				// Re-planning the same configuration is a no-op (no perpetual diff).
+				Config: bySeverity,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
+				},
+			},
+			{
+				ResourceName:      policyAddr,
+				ImportState:       true,
+				ImportStateVerify: true,
+			},
+			{
+				// Back to the step's own methods: the attribute defaults to false.
+				Config: byMethods,
+				ConfigStateChecks: []statecheck.StateCheck{
+					statecheck.ExpectKnownValue(policyAddr, stepPath(0).AtMapKey("uses_incident_severity"), knownvalue.Bool(false)),
+					statecheck.ExpectKnownValue(policyAddr, stepPath(0).AtMapKey("methods"), acctest.StringSetExact("email")),
+				},
+			},
+			{
+				// The API refuses methods next to the incident's severity.
+				Config:      both,
+				ExpectError: regexp.MustCompile(`must be empty when the step uses the incident's severity`),
+			},
+		},
 	})
 }
 
@@ -396,7 +457,7 @@ resource "mihari_escalation_policy" "test" {
 	env.Test(resource.TestCase{
 		CheckDestroy: checkDestroyed(env),
 		Steps: []resource.TestStep{
-			{Config: config, Check: captureID(&id)},
+			{Config: config, Check: acctest.CaptureID(policyAddr, &id)},
 			{
 				// Someone edits the policy in the web UI: Terraform restores it in place.
 				PreConfig: func() {
@@ -404,6 +465,7 @@ resource "mihari_escalation_policy" "test" {
 						Name:        name + "-ui",
 						Description: client.Value("edited in the UI"),
 						Steps: []escalation.StepInput{{
+							Kind:         escalation.StepKindPage,
 							DelayMinutes: 30,
 							Targets:      []escalation.TargetInput{{Type: escalation.TargetEveryone}},
 							Methods:      []string{"push"},
@@ -464,8 +526,11 @@ func TestEscalationPolicyResource_validation(t *testing.T) {
 		{policy(`[{ targets = [{ type = "user" }] }]`), words("Missing target id")},
 		{policy(`[{ targets = [{ type = "schedule" }] }]`), words("Missing target id")},
 		{policy(`[{ targets = [{ type = "everyone", id = "` + unknownUUID + `" }] }]`), words("Unexpected target id")},
-		{policy(`[{ targets = [{ type = "team" }] }]`), words("value must be one of")},
-		{policy(`[{ targets = [] }]`), words("must contain at least 1 elements")},
+		{policy(`[{ targets = [{ type = "team" }] }]`), words("Missing target id")},
+		{policy(`[{ targets = [{ type = "group" }] }]`), words("value must be one of")},
+		{policy(`[{ targets = [{ type = "team", id = "` + unknownUUID + `" }] }]`), regexp.MustCompile(rejected)},
+		{policy(`[{ targets = [] }]`), words("Missing targets")},
+		{policy(`[{ methods = ["email"] }]`), words("A page step pages 1 to 50 targets")},
 		{policy(`[{ targets = [` + strings.Join(manyTargets, ", ") + `] }]`), words("at most 50 elements, got: 51")},
 		{policy(`[` + strings.Join(manySteps, ", ") + `]`), words("at most 20 elements, got: 21")},
 		{policy(`[{ delay_minutes = 10081, targets = [{ type = "everyone" }] }]`), words("must be between 0 and 10080")},

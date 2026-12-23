@@ -51,6 +51,9 @@ data "mihari_escalation_policy" "by_name" {
 			same(ds, tfjsonpath.New("name")),
 			same(ds, tfjsonpath.New("description")),
 			same(ds, tfjsonpath.New("steps")),
+			same(ds, tfjsonpath.New("repeat_count")),
+			same(ds, tfjsonpath.New("repeat_delay_minutes")),
+			same(ds, tfjsonpath.New("fallback_policy_id")),
 			same(ds, tfjsonpath.New("created_at")),
 			statecheck.ExpectKnownValue(ds, tfjsonpath.New("updated_at"), knownvalue.NotNull()),
 			statecheck.ExpectKnownValue(ds, tfjsonpath.New("used_by"), knownvalue.ObjectExact(map[string]knownvalue.Check{
@@ -70,6 +73,85 @@ data "mihari_escalation_policy" "by_name" {
 		Steps: []resource.TestStep{{
 			Config:            config,
 			ConfigStateChecks: checks,
+		}},
+	})
+}
+
+// TestEscalationPolicyDataSource_ruleSteps: the data source reads a rule
+// that hands off, then one that runs a policy (ADR 0058).
+func TestEscalationPolicyDataSource_ruleSteps(t *testing.T) {
+	env := newEnv(t)
+	name := acctest.RandomName("esc-ds")
+	const dataSource = "data.mihari_escalation_policy.day"
+	const readDay = `
+data "mihari_escalation_policy" "day" {
+  id = mihari_escalation_policy.test.id
+}
+`
+	config := nightPolicy(name) + dayPolicy(name, nightHandOff) + readDay
+	runs := nightPolicy(name) + dayPolicy(name, monitorRunRule(nightAddr+".id")) + readDay
+	at := func(attribute tfjsonpath.Path, want knownvalue.Check) statecheck.StateCheck {
+		return statecheck.ExpectKnownValue(dataSource, attribute, want)
+	}
+	env.Test(resource.TestCase{
+		CheckDestroy: checkDestroyed(env),
+		Steps: []resource.TestStep{{
+			Config: config,
+			ConfigStateChecks: []statecheck.StateCheck{
+				statecheck.CompareValuePairs(policyAddr, tfjsonpath.New("steps"), dataSource, tfjsonpath.New("steps"), compare.ValuesSame()),
+				at(stepPath(0).AtMapKey("kind"), knownvalue.StringExact("rule")),
+				at(stepPath(0).AtMapKey("targets"), knownvalue.ListSizeExact(0)),
+				at(rulePath(0).AtMapKey("action"), knownvalue.StringExact("hand_off")),
+				at(conditionPath(0, "type"), knownvalue.StringExact("time")),
+				at(conditionPath(0, "timezone"), knownvalue.StringExact("Europe/Paris")),
+				at(conditionPath(0, "days"), acctest.StringSetExact("MO", "TU", "WE", "TH", "FR")),
+				at(conditionPath(0, "from"), knownvalue.StringExact("20:00")),
+				at(conditionPath(0, "to"), knownvalue.StringExact("08:00")),
+				at(conditionPath(0, "severity_ids"), knownvalue.Null()),
+				at(conditionPath(0, "sources"), knownvalue.Null()),
+				statecheck.CompareValuePairs(dataSource, stepPath(0).AtMapKey("hand_off_policy_id"),
+					nightAddr, tfjsonpath.New("id"), compare.ValuesSame()),
+				at(stepPath(1).AtMapKey("kind"), knownvalue.StringExact("page")),
+				at(rulePath(1), knownvalue.Null()),
+				at(stepPath(1).AtMapKey("hand_off_policy_id"), knownvalue.Null()),
+			},
+		}, {
+			Config: runs,
+			ConfigStateChecks: []statecheck.StateCheck{
+				statecheck.CompareValuePairs(policyAddr, tfjsonpath.New("steps"), dataSource, tfjsonpath.New("steps"), compare.ValuesSame()),
+				at(rulePath(0).AtMapKey("action"), knownvalue.StringExact("run")),
+				statecheck.CompareValuePairs(dataSource, stepPath(0).AtMapKey("run_policy_id"),
+					nightAddr, tfjsonpath.New("id"), compare.ValuesSame()),
+				at(stepPath(0).AtMapKey("hand_off_policy_id"), knownvalue.Null()),
+			},
+		}},
+	})
+}
+
+// TestEscalationPolicyDataSource_ladderEnd: the data source reads how the
+// ladder ends: its repeats and its fallback.
+func TestEscalationPolicyDataSource_ladderEnd(t *testing.T) {
+	env := newEnv(t)
+	name := acctest.RandomName("esc-ds")
+	const dataSource = "data.mihari_escalation_policy.ending"
+	config := endingWith(name, `
+  repeat_count         = 3
+  repeat_delay_minutes = 25
+  fallback_policy_id   = mihari_escalation_policy.night.id`) + `
+data "mihari_escalation_policy" "ending" {
+  id = mihari_escalation_policy.test.id
+}
+`
+	env.Test(resource.TestCase{
+		CheckDestroy: checkDestroyed(env),
+		Steps: []resource.TestStep{{
+			Config: config,
+			ConfigStateChecks: []statecheck.StateCheck{
+				statecheck.ExpectKnownValue(dataSource, tfjsonpath.New("repeat_count"), knownvalue.Int64Exact(3)),
+				statecheck.ExpectKnownValue(dataSource, tfjsonpath.New("repeat_delay_minutes"), knownvalue.Int64Exact(25)),
+				statecheck.CompareValuePairs(dataSource, tfjsonpath.New("fallback_policy_id"),
+					nightAddr, tfjsonpath.New("id"), compare.ValuesSame()),
+			},
 		}},
 	})
 }

@@ -180,7 +180,7 @@ func sectionRequest(plan, cfg sectionModel) SectionRequest {
 
 func applySection(m *sectionModel, s *Section) {
 	m.ID = types.StringValue(s.ID)
-	m.StatusPageID = idValue(m.StatusPageID, s.StatusPageID)
+	m.StatusPageID = framework.KeepPriorCase(m.StatusPageID, types.StringValue(s.StatusPageID))
 	m.Title = types.StringValue(s.Title)
 	m.Collapsible = types.BoolValue(s.Collapsible)
 	m.Position = types.Int64Value(s.Position)
